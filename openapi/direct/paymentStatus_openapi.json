@@ -23,15 +23,6 @@
             }
           },
           {
-            "name": "caller",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "maxLength": 35,
-              "default": "unknown"
-            }
-          },
-          {
             "name": "daysToGoBack",
             "in": "query",
             "required": false,
