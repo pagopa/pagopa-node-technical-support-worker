@@ -2,7 +2,7 @@ microservice-chart: &microservice-chart
   namespace: "nodo"
   image:
     repository: ghcr.io/pagopa/pagopa-node-technical-support-worker
-    tag: '1.3.2-9-nodo-observability'
+    tag: '1.3.2-10-nodo-observability'
   readinessProbe:
     httpGet:
       path: /q/health/ready
@@ -153,13 +153,11 @@ microservice-chart: &microservice-chart
       image:
         tag: 1.0.3-5-using_re_cosmos_nosql
     create: false
-
 node-technical-support:
   !!merge <<: *microservice-chart
   ingress:
     !!merge <<: *ingress
     path: /pagopa-nodo-technical-support-service/(.*)
-
 nodo-observability:
   !!merge <<: *microservice-chart
   ingress:
