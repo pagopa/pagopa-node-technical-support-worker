@@ -7,13 +7,11 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import org.eclipse.microprofile.openapi.annotations.security.SecurityRequirement;
-import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 
 @Path("/paymentToken")
 @Produces(MediaType.APPLICATION_JSON)
 @SecurityRequirement(name = "SecurityScheme")
-@Tag(name = "Observability")
-@IfBuildProfile(anyOf = {"build", "dev", "uat", "prod", "test", "observability"})
+@IfBuildProfile(anyOf = {"build", "dev", "uat", "prod", "test", "technical_support"})
 public class PositionPaymentSnapshotResource {
 
     @Inject
