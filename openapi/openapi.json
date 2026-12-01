@@ -3922,7 +3922,6 @@
     },
     "/paymentToken/{paymentToken}" : {
       "get" : {
-        "tags" : [ "Observability" ],
         "parameters" : [ {
           "name" : "paymentToken",
           "in" : "path",
@@ -3951,7 +3950,8 @@
         },
         "security" : [ {
           "SecurityScheme" : [ ]
-        } ]
+        } ],
+        "tags" : [ "Position Payment Snapshot Resource" ]
       }
     },
     "/payments/organizationFiscalCode/{paFiscalCode}/noticeNumber/{noticeNumber}" : {

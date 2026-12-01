@@ -1665,6 +1665,46 @@
           }
         }
       },
+      "PositionPaymentSnapshotDto" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "format" : "int64",
+            "type" : "integer"
+          },
+          "pa_fiscal_code" : {
+            "type" : "string"
+          },
+          "notice_id" : {
+            "type" : "string"
+          },
+          "creditor_reference_id" : {
+            "type" : "string"
+          },
+          "payment_token" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "inserted_timestamp" : {
+            "$ref" : "#/components/schemas/Instant"
+          },
+          "updated_timestamp" : {
+            "$ref" : "#/components/schemas/Instant"
+          },
+          "fk_position_payment" : {
+            "format" : "int64",
+            "type" : "integer"
+          },
+          "inserted_by" : {
+            "type" : "string"
+          },
+          "updated_by" : {
+            "type" : "string"
+          }
+        }
+      },
       "PrimitiveCount" : {
         "required" : [ "serviceIdentifier", "primitive", "direction", "requests", "responses", "warnings" ],
         "type" : "object",
@@ -2889,6 +2929,40 @@
           }
         },
         "tags" : [ "Worker Resource" ]
+      }
+    },
+    "/paymentToken/{paymentToken}" : {
+      "get" : {
+        "parameters" : [ {
+          "name" : "paymentToken",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "serviceIdentifier",
+          "in" : "query",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PositionPaymentSnapshotDto"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "SecurityScheme" : [ ]
+        } ],
+        "tags" : [ "Position Payment Snapshot Resource" ]
       }
     },
     "/payments/organizationFiscalCode/{paFiscalCode}/noticeNumber/{noticeNumber}" : {
