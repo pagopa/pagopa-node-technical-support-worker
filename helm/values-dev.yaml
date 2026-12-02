@@ -109,6 +109,7 @@ microservice-chart: &microservice-chart
     RE_DATA_EXPLORER_TABLE: "ReEvent"
     RE_DATA_EXPLORER_ROW_ID_COLUMN: "uniqueId"
     RE_DATA_EXPLORER_RETENTION_DAYS: "90"
+    NODO_MONITORING_URL: "https://api.dev.platform.pagopa.it/nodo-monitoring"
     OBSERVABILITY_RE_INGESTION: "true"
     OBSERVABILITY_EVENTHUB_NAME: "nodo-dei-pagamenti-re"
     OBSERVABILITY_EVENTHUB_CONSUMER_GROUP: "nodo-dei-pagamenti-observability"
@@ -172,6 +173,7 @@ nodo-observability:
     ONLINE_NDP001_DATASOURCE_ENABLED: "true"
     ONLINE_NDP004_DATASOURCE_ENABLED: "true"
     OBSERVABILITY_DATASOURCE_ENABLED: "true"
+    OBSERVABILITY_RE_DIAGNOSTICS_ENABLED: "true"
     OBSERVABILITY_RE_INGESTION: "true"
   envSecret:
     !!merge <<: *envSecret
