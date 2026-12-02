@@ -28,6 +28,11 @@ class ApiConfigCacheClientTest {
         "pspBrokers"));
 
     assertEquals("api-version", config.getVersion());
+    assertEquals("station", config.getStations().get("station-1").get("name").asText());
+    assertEquals("institution", config.getCreditorInstitutions().get("ci-1").get("name").asText());
+    assertEquals("psp", config.getPsps().get("psp-1").get("name").asText());
+    assertEquals("link", config.getCreditorInstitutionStations().get("ci-station-1").get("name").asText());
+    assertEquals("broker", config.getPspBrokers().get("broker-1").get("name").asText());
     assertEquals(
         "/cache?keys=stations&keys=creditorInstitutions&keys=psps&keys=creditorInstitutionStations&keys=pspBrokers",
         ApiConfigCacheTestResource.LAST_REQUEST_URI.get());
