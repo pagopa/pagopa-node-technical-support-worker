@@ -7,18 +7,36 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 public class ApiConfigCacheTestResource implements QuarkusTestResourceLifecycleManager {
 
   static final AtomicReference<String> LAST_REQUEST_URI = new AtomicReference<>();
   static final AtomicReference<String> LAST_SUBSCRIPTION_KEY = new AtomicReference<>();
+  private static final AtomicInteger CACHE_REQUEST_COUNT = new AtomicInteger();
+  private static final ConcurrentLinkedQueue<CacheResponse> CACHE_RESPONSES =
+      new ConcurrentLinkedQueue<>();
+  private static final String DEFAULT_BODY = """
+      {
+        "version": "api-version",
+        "stations": {"station-1": {"name": "station"}},
+        "creditorInstitutions": {"ci-1": {"name": "institution"}},
+        "psps": {"psp-1": {"name": "psp"}},
+        "creditorInstitutionStations": {"ci-station-1": {"name": "link"}},
+        "pspBrokers": {"broker-1": {"name": "broker"}}
+      }
+      """;
 
   private HttpServer server;
 
   @Override
   public Map<String, String> start() {
     try {
+      CACHE_RESPONSES.clear();
+      CACHE_RESPONSES.add(new CacheResponse(200, DEFAULT_BODY));
+      CACHE_REQUEST_COUNT.set(0);
       server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
       server.createContext("/", this::handle);
       server.start();
@@ -45,21 +63,26 @@ public class ApiConfigCacheTestResource implements QuarkusTestResourceLifecycleM
       return;
     }
 
-    String body = """
-                {
-                  "version": "api-version",
-                  "stations": {"station-1": {"name": "station"}},
-                  "creditorInstitutions": {"ci-1": {"name": "institution"}},
-                  "psps": {"psp-1": {"name": "psp"}},
-                  "creditorInstitutionStations": {"ci-station-1": {"name": "link"}},
-                  "pspBrokers": {"broker-1": {"name": "broker"}}
-                }
-                """;
-    byte[] response = body.getBytes(StandardCharsets.UTF_8);
+    CacheResponse queuedResponse = CACHE_RESPONSES.poll();
+    CacheResponse apiResponse = queuedResponse == null
+        ? new CacheResponse(200, DEFAULT_BODY)
+        : queuedResponse;
+    byte[] response = apiResponse.body().getBytes(StandardCharsets.UTF_8);
     exchange.getResponseHeaders().add("Content-Type", "application/json");
-    exchange.sendResponseHeaders(200, response.length);
-    exchange.getResponseBody().write(response);
+    exchange.sendResponseHeaders(apiResponse.status(), response.length);
+    if (response.length > 0) {
+      exchange.getResponseBody().write(response);
+    }
     exchange.close();
+    CACHE_REQUEST_COUNT.incrementAndGet();
+  }
+
+  static void enqueueCacheResponse(int status, String body) {
+    CACHE_RESPONSES.add(new CacheResponse(status, body));
+  }
+
+  static int cacheRequestCount() {
+    return CACHE_REQUEST_COUNT.get();
   }
 
   @Override
@@ -68,4 +91,6 @@ public class ApiConfigCacheTestResource implements QuarkusTestResourceLifecycleM
       server.stop(0);
     }
   }
+
+  private record CacheResponse(int status, String body) {}
 }
