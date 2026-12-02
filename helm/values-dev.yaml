@@ -155,11 +155,13 @@ microservice-chart: &microservice-chart
     create: false
 node-technical-support:
   !!merge <<: *microservice-chart
+  fullnameOverride: "node-technical-support"
   ingress:
     !!merge <<: *ingress
     path: /pagopa-nodo-technical-support-service/(.*)
 nodo-observability:
   !!merge <<: *microservice-chart
+  fullnameOverride: "nodo-observability"
   ingress:
     !!merge <<: *ingress
     path: /pagopa-nodo-observability-service/(.*)
