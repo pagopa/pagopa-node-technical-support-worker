@@ -92,8 +92,8 @@ public class ConfigCacheService {
     } catch (RuntimeException exception) {
       LOG.warnf(
           "API Config cache refresh failed: cacheVersion=%s eventVersion=%s failureType=%s",
-          event == null ? null : event.getCacheVersion(),
-          event == null ? null : event.getVersion(),
+          ConfigCacheLogSanitizer.sanitize(event == null ? null : event.getCacheVersion()),
+          ConfigCacheLogSanitizer.sanitize(event == null ? null : event.getVersion()),
           exception.getClass().getSimpleName());
     } finally {
       refreshLock.unlock();

@@ -13,7 +13,12 @@ import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import jakarta.ws.rs.ProcessingException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import org.jboss.logmanager.Logger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -201,6 +206,42 @@ class ConfigCacheServiceTest {
     assertSame(previous, service.current().orElseThrow());
     assertEquals("api-1", service.current().orElseThrow().apiVersion());
     assertEquals("stream-1", service.current().orElseThrow().cacheVersion());
+  }
+
+  @Test
+  void refreshFailureDoesNotLogEventMetadataWithControlCharacters() {
+    when(client.cache(anyList())).thenThrow(new ProcessingException("REST failure"));
+    List<LogRecord> records = new ArrayList<>();
+    Logger logger = Logger.getLogger(ConfigCacheService.class.getName());
+    Level previousLevel = logger.getLevel();
+    Handler handler = new Handler() {
+      @Override
+      public void publish(LogRecord record) {
+        records.add(record);
+      }
+
+      @Override
+      public void flush() {}
+
+      @Override
+      public void close() {}
+    };
+    logger.setLevel(Level.ALL);
+    logger.addHandler(handler);
+    try {
+      new ConfigCacheService(client, true)
+          .onCacheUpdate(event("stream-1\r\nforged", "2\nforged"));
+    } finally {
+      logger.removeHandler(handler);
+      logger.setLevel(previousLevel);
+    }
+
+    assertTrue(records.stream()
+        .anyMatch(record -> record.getMessage().contains("API Config cache refresh failed")));
+    assertFalse(
+        records.stream()
+            .anyMatch(record ->
+                record.getMessage().contains("\r") || record.getMessage().contains("\n")));
   }
 
   @Test

@@ -84,4 +84,12 @@ class ConfigCacheUpdatesConsumerTest {
 
     assertDoesNotThrow(() -> consumer.consume("{\"cacheVersion\":\"stream-1\",\"version\":\"1\"}"));
   }
+
+  @Test
+  void logValuesReplaceControlCharactersAndAreBounded() {
+    assertEquals("stream-1  next", ConfigCacheLogSanitizer.sanitize("stream-1\r\nnext"));
+    assertEquals(
+        128,
+        ConfigCacheLogSanitizer.sanitize("x".repeat(256)).length());
+  }
 }

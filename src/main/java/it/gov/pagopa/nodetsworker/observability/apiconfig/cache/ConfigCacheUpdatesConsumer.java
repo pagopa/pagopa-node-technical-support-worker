@@ -63,8 +63,8 @@ public class ConfigCacheUpdatesConsumer {
     } catch (RuntimeException exception) {
       LOG.warnf(
           "API Config cache update refresh failed: cacheVersion=%s version=%s failureType=%s",
-          event.getCacheVersion(),
-          event.getVersion(),
+          ConfigCacheLogSanitizer.sanitize(event.getCacheVersion()),
+          ConfigCacheLogSanitizer.sanitize(event.getVersion()),
           exception.getClass().getSimpleName());
     }
   }
