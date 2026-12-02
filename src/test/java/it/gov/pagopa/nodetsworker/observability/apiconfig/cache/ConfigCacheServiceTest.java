@@ -1,0 +1,219 @@
+package it.gov.pagopa.nodetsworker.observability.apiconfig.cache;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import jakarta.ws.rs.ProcessingException;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+class ConfigCacheServiceTest {
+
+  private static final List<String> CONFIG_KEYS = List.of(
+      "stations",
+      "creditorInstitutions",
+      "psps",
+      "creditorInstitutionStations",
+      "pspBrokers");
+
+  private ApiConfigCacheClient client;
+
+  @BeforeEach
+  void setUp() {
+    client = mock(ApiConfigCacheClient.class);
+  }
+
+  @Test
+  void startupFetchPublishesSnapshotWithoutEventVersions() {
+    when(client.cache(anyList())).thenReturn(config("api-1"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+
+    service.onStart(null);
+
+    ConfigSnapshot snapshot = service.current().orElseThrow();
+    assertEquals("api-1", snapshot.apiVersion());
+    assertNull(snapshot.cacheVersion());
+    assertNull(snapshot.eventVersion());
+    ArgumentCaptor<List<String>> keys = ArgumentCaptor.forClass(List.class);
+    verify(client).cache(keys.capture());
+    assertEquals(CONFIG_KEYS, keys.getValue());
+  }
+
+  @Test
+  void newerEventVersionOnSameStreamRefreshesSnapshot() {
+    when(client.cache(anyList())).thenReturn(config("api-1"), config("api-2"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onStart(null);
+
+    service.onCacheUpdate(event("stream-1", "10"));
+
+    ConfigSnapshot snapshot = service.current().orElseThrow();
+    assertEquals("api-2", snapshot.apiVersion());
+    assertEquals("stream-1", snapshot.cacheVersion());
+    assertEquals("10", snapshot.eventVersion());
+  }
+
+  @Test
+  void duplicateAndOlderEventVersionsDoNotRefresh() {
+    when(client.cache(anyList())).thenReturn(config("api-1"), config("api-2"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onCacheUpdate(event("stream-1", "10"));
+
+    service.onCacheUpdate(event("stream-1", "10"));
+    service.onCacheUpdate(event("stream-1", "9"));
+
+    assertEquals("api-1", service.current().orElseThrow().apiVersion());
+    verify(client).cache(anyList());
+  }
+
+  @Test
+  void eventFromChangedCacheStreamRefreshes() {
+    when(client.cache(anyList())).thenReturn(config("api-1"), config("api-2"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onCacheUpdate(event("stream-1", "100"));
+
+    service.onCacheUpdate(event("stream-2", "1"));
+
+    assertEquals("stream-2", service.current().orElseThrow().cacheVersion());
+    assertEquals("api-2", service.current().orElseThrow().apiVersion());
+  }
+
+  @Test
+  void eventWithoutCacheVersionRefreshesKnownSnapshot() {
+    when(client.cache(anyList())).thenReturn(config("api-1"), config("api-2"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onCacheUpdate(event("stream-1", "1"));
+
+    service.onCacheUpdate(event(null, "2"));
+
+    assertEquals("api-2", service.current().orElseThrow().apiVersion());
+    assertNull(service.current().orElseThrow().cacheVersion());
+  }
+
+  @Test
+  void eventWithCacheVersionRefreshesWhenSnapshotHasNoStream() {
+    when(client.cache(anyList())).thenReturn(config("api-1"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+
+    service.onCacheUpdate(event("stream-1", "1"));
+
+    assertEquals("stream-1", service.current().orElseThrow().cacheVersion());
+    verify(client).cache(anyList());
+  }
+
+  @Test
+  void missingEventVersionOnKnownStreamDoesNotRefresh() {
+    when(client.cache(anyList())).thenReturn(config("api-1"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onCacheUpdate(event("stream-1", "1"));
+
+    service.onCacheUpdate(event("stream-1", null));
+
+    assertEquals("1", service.current().orElseThrow().eventVersion());
+    verify(client).cache(anyList());
+  }
+
+  @Test
+  void comparesNumericVersionsAsBigIntegers() {
+    assertTrue(ConfigCacheService.compareVersions("10", "9") > 0);
+    assertEquals(0, ConfigCacheService.compareVersions("0009", "9"));
+  }
+
+  @Test
+  void comparesNonNumericVersionsLexically() {
+    assertTrue(ConfigCacheService.compareVersions("v9", "v10") > 0);
+    assertTrue(ConfigCacheService.compareVersions("alpha", "beta") < 0);
+  }
+
+  @Test
+  void comparesMixedNumericAndNonnumericVersionsLexically() {
+    assertTrue(ConfigCacheService.compareVersions("v9", "10") > 0);
+    assertTrue(ConfigCacheService.compareVersions("9", "v10") < 0);
+  }
+
+  @Test
+  void treatsNullVersionAsLowerThanNonNullVersion() {
+    assertTrue(ConfigCacheService.compareVersions("1", null) > 0);
+    assertTrue(ConfigCacheService.compareVersions(null, "1") < 0);
+    assertEquals(0, ConfigCacheService.compareVersions(null, null));
+  }
+
+  @Test
+  void rejectsApiVersionDowngradeAndRetainsCurrentSnapshot() {
+    when(client.cache(anyList())).thenReturn(config("10"), config("9"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onStart(null);
+
+    service.onCacheUpdate(event("stream-1", "1"));
+
+    assertEquals("10", service.current().orElseThrow().apiVersion());
+    assertNull(service.current().orElseThrow().cacheVersion());
+  }
+
+  @Test
+  void nullResponseRetainsCurrentSnapshot() {
+    when(client.cache(anyList())).thenReturn(config("api-1"), (ConfigDataV1) null);
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onStart(null);
+
+    service.onCacheUpdate(event("stream-1", "1"));
+
+    assertEquals("api-1", service.current().orElseThrow().apiVersion());
+    assertNull(service.current().orElseThrow().cacheVersion());
+  }
+
+  @Test
+  void thrownRestFailureRetainsCurrentSnapshot() {
+    when(client.cache(anyList())).thenReturn(config("api-1"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onStart(null);
+    when(client.cache(anyList())).thenThrow(new ProcessingException("REST failure"));
+
+    service.onCacheUpdate(event("stream-1", "1"));
+
+    assertEquals("api-1", service.current().orElseThrow().apiVersion());
+    assertNull(service.current().orElseThrow().cacheVersion());
+  }
+
+  @Test
+  void disabledStartupDoesNotCallRestClient() {
+    ConfigCacheService service = new ConfigCacheService(client, false);
+
+    service.onStart(null);
+
+    assertTrue(service.current().isEmpty());
+    verify(client, never()).cache(anyList());
+  }
+
+  @Test
+  void enabledStartupFailureIsHandledAndLeavesAccessorEmpty() {
+    when(client.cache(anyList())).thenThrow(new ProcessingException("deserialization failure"));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+
+    service.onStart(null);
+
+    assertFalse(service.current().isPresent());
+  }
+
+  private static CacheUpdateEvent event(String cacheVersion, String version) {
+    CacheUpdateEvent event = new CacheUpdateEvent();
+    event.setCacheVersion(cacheVersion);
+    event.setVersion(version);
+    return event;
+  }
+
+  private static ConfigDataV1 config(String version) {
+    ConfigDataV1 config = new ConfigDataV1();
+    config.setVersion(version);
+    return config;
+  }
+}
