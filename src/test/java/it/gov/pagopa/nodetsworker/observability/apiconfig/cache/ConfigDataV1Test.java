@@ -1,8 +1,10 @@
 package it.gov.pagopa.nodetsworker.observability.apiconfig.cache;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -54,5 +56,43 @@ class ConfigDataV1Test {
         "{\"version\":\"v1\",\"futureField\":{\"value\":true}}", ConfigDataV1.class);
 
     assertEquals("v1", config.getVersion());
+  }
+
+  @Test
+  void snapshotIsUnaffectedByMutationsToSourceConfigData() {
+    ObjectNode station = objectMapper.createObjectNode().put("name", "original");
+    ConfigDataV1 source = new ConfigDataV1();
+    source.setVersion("v1");
+    source.getStations().put("station-1", station);
+
+    ConfigSnapshot snapshot = new ConfigSnapshot("api-v1", "cache-v1", "event-v1", source);
+
+    source.setVersion("changed");
+    source.getStations().put("station-2", objectMapper.createObjectNode());
+    station.put("name", "changed");
+
+    assertEquals("v1", snapshot.configData().getVersion());
+    assertEquals("original", snapshot.configData().getStations().get("station-1").get("name").asText());
+    assertFalse(snapshot.configData().getStations().containsKey("station-2"));
+  }
+
+  @Test
+  void snapshotAccessorReturnsDataThatCannotMutateSubsequentReads() {
+    ConfigDataV1 source = new ConfigDataV1();
+    source.setVersion("v1");
+    source.getStations().put("station-1", objectMapper.createObjectNode().put("name", "original"));
+    ConfigSnapshot snapshot = new ConfigSnapshot("api-v1", "cache-v1", "event-v1", source);
+
+    ConfigDataV1 returned = snapshot.configData();
+    ObjectNode returnedStation = (ObjectNode) returned.getStations().get("station-1");
+    returned.setVersion("changed");
+    returnedStation.put("name", "changed");
+    returned.getStations().clear();
+
+    assertEquals("v1", snapshot.configData().getVersion());
+    assertEquals(
+        "original",
+        snapshot.configData().getStations().get("station-1").get("name").asText());
+    assertEquals(1, snapshot.configData().getStations().size());
   }
 }
