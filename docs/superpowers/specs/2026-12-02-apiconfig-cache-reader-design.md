@@ -19,7 +19,13 @@ the event triggers a fetch. If either the event or snapshot has no
 or unknown stream and triggers a fetch. For the same non-null
 `cacheVersion`, compare event `version` values numerically, falling back to
 lexicographic comparison for non-numeric values; refresh only when the incoming
-version is greater. A missing event version is not newer than a known version.
+version is greater. Specifically, compare two non-null strings as `BigInteger`
+when both parse successfully; if either parse fails, compare the original
+strings lexicographically. Thus `"10"` is newer than `"9"`, while `"v10"` is
+newer than `"v9"` by lexical comparison. If only one value parses as an integer,
+the original values are still compared lexicographically. Null is lower than
+every non-null value, so a missing event version is not newer than a known
+version.
 When enabled, the worker also performs one initial REST read at startup so it
 can serve configuration before the first event.
 
@@ -39,15 +45,19 @@ complete snapshot atomically, including the API version, cache version, and
 event version. The startup snapshot has null cache/event versions because no
 event has been observed yet. Duplicate or older events do not cause
 unnecessary refreshes. A fetched API version older than the currently served
-version is rejected; version ordering is numeric with lexicographic fallback,
-and null is lower than a non-null version. If a refresh fails, retain the last
-good snapshot. A failed startup fetch is logged and does not prevent the worker
-from starting; a failed event-triggered refresh is logged and not rethrown, so
-message processing continues.
+version is rejected using the same comparison rules as event versions:
+compare as `BigInteger` when both parse, otherwise compare the original strings
+lexicographically; null is lower than a non-null version. If a refresh fails,
+retain the last good snapshot. A failed startup fetch is logged and does not
+prevent the worker from starting; a failed event-triggered refresh is logged
+and not rethrown, so message processing continues.
 
 The consumer receives messages as JSON text and parses them into the event
-model. Malformed JSON and JSON `null` are warning-logged and ignored without
-stopping the channel. Configure the incoming channel's `enabled` property from
+model. Only a JSON object is accepted; `cacheVersion`, `version`, and
+`timestamp` must each be absent, null, or a string. Unknown fields are ignored.
+Malformed JSON, a non-object root, a wrong-typed known field, and JSON `null`
+are warning-logged and ignored/acknowledged without stopping the channel.
+Configure the incoming channel's `enabled` property from
 `apiconfig-cache.reader.enabled`, with the same `false` default. Keep Kafka
 broker, topic, and security settings environment-configurable, using
 `nodo-dei-pagamenti-cache` as the default topic. Tests must run without an
@@ -59,8 +69,8 @@ selected because it would neither fetch nor cache the configuration.
 
 ## Failure handling
 
-- Malformed JSON and JSON `null` events are ignored and logged at warning
-  level.
+- Malformed JSON, non-object roots, wrong-typed known fields, and JSON `null`
+  events are ignored, warning-logged, and acknowledged.
 - An event with a missing cache version triggers a fetch as an unknown stream;
   for the same known cache stream, a missing event version does not trigger a
   refresh when the current event version is known.
@@ -75,9 +85,9 @@ selected because it would neither fetch nor cache the configuration.
 Add focused tests for disabled behavior, startup initialization, first event
 refresh, duplicate/older event suppression, changed cache stream refresh,
 rejection of API-version downgrades, atomic snapshot retention after REST
-failure, and continued event processing after refresh failure. Run the Maven
-tests covering the new cache and consumer, then the project test suite if
-feasible.
+failure, invalid/malformed event handling, and continued event processing
+after refresh failure. Run the Maven tests covering the new cache and consumer,
+then the project test suite if feasible.
 
 ## Scope
 
