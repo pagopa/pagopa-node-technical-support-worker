@@ -94,7 +94,7 @@ microservice-chart:
     ONLINE_NDP004_DATASOURCE_USERNAME: "NODO_ONLINE"
     ONLINE_NDP004_DATASOURCE_URL: "jdbc:postgresql://db-postgres-ndp.u.db-nodo-pagamenti.com:6432/ndpspca_ro?prepareThreshold=0&currentSchema=NODO_ONLINE"
     OBSERVABILITY_DATASOURCE_USERNAME: "observability"
-    OBSERVABILITY_DATASOURCE_URL: "jdbc:postgresql://nodo-db.u.internal.postgresql.pagopa.it:5432/nodo?sslmode=require&prepareThreshold=0&currentSchema=observability"
+    OBSERVABILITY_DATASOURCE_URL: "jdbc:postgresql://nodo-aux-db.u.internal.postgresql.pagopa.it:5432/nodo-aux?sslmode=require&prepareThreshold=0&currentSchema=observability"
     OBSERVABILITY_DATASOURCE_SCHEMA: "observability"
     OBSERVABILITY_RE_DIAGNOSTICS_ENABLED: "true"
     RE_DATA_EXPLORER_URL: "https://pagopaudataexplorer.westeurope.kusto.windows.net"
