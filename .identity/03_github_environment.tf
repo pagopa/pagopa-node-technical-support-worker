@@ -35,7 +35,7 @@ locals {
     "WORKLOAD_IDENTITY_ID": data.azurerm_user_assigned_identity.workload_identity_clientid.client_id,
   }
   repo_secrets = {
-    "OBSERVABILITY_DATASOURCE_URL" : "jdbc:postgresql://nodo-db.${var.env_short}.internal.postgresql.pagopa.it:5432/nodo?sslmode=require&prepareThreshold=0&currentSchema=observability",
+    "OBSERVABILITY_DATASOURCE_URL" : "jdbc:postgresql://nodo-aux-db.${var.env_short}.internal.postgresql.pagopa.it:5432/nodo-aux?sslmode=require&prepareThreshold=0&currentSchema=observability",
     "OBSERVABILITY_DATASOURCE_USERNAME" : "observability",
     "OBSERVABILITY_DATASOURCE_PASSWORD" : data.azurerm_key_vault_secret.key_vault_observability_password.value
   }
