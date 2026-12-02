@@ -3,6 +3,7 @@ package it.gov.pagopa.nodetsworker.observability.apiconfig.cache;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
@@ -10,6 +11,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import jakarta.ws.rs.ProcessingException;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -161,27 +163,44 @@ class ConfigCacheServiceTest {
 
   @Test
   void nullResponseRetainsCurrentSnapshot() {
-    when(client.cache(anyList())).thenReturn(config("api-1"), (ConfigDataV1) null);
+    when(client.cache(anyList())).thenReturn(
+        config("api-1"), configWithStation("api-1"), (ConfigDataV1) null);
     ConfigCacheService service = new ConfigCacheService(client, true);
     service.onStart(null);
 
     service.onCacheUpdate(event("stream-1", "1"));
+    ConfigSnapshot previous = service.current().orElseThrow();
+    assertEquals("1", previous.eventVersion());
+    assertEquals(
+        "station",
+        previous.configData().getStations().get("station-1").get("name").asText());
 
+    service.onCacheUpdate(event("stream-1", "2"));
+
+    assertSame(previous, service.current().orElseThrow());
     assertEquals("api-1", service.current().orElseThrow().apiVersion());
-    assertNull(service.current().orElseThrow().cacheVersion());
+    assertEquals("stream-1", service.current().orElseThrow().cacheVersion());
   }
 
   @Test
   void thrownRestFailureRetainsCurrentSnapshot() {
-    when(client.cache(anyList())).thenReturn(config("api-1"));
+    when(client.cache(anyList()))
+        .thenReturn(config("api-1"), configWithStation("api-1"))
+        .thenThrow(new ProcessingException("REST failure"));
     ConfigCacheService service = new ConfigCacheService(client, true);
     service.onStart(null);
-    when(client.cache(anyList())).thenThrow(new ProcessingException("REST failure"));
 
     service.onCacheUpdate(event("stream-1", "1"));
+    ConfigSnapshot previous = service.current().orElseThrow();
+    assertEquals("1", previous.eventVersion());
+    assertEquals(
+        "station",
+        previous.configData().getStations().get("station-1").get("name").asText());
+    service.onCacheUpdate(event("stream-1", "2"));
 
+    assertSame(previous, service.current().orElseThrow());
     assertEquals("api-1", service.current().orElseThrow().apiVersion());
-    assertNull(service.current().orElseThrow().cacheVersion());
+    assertEquals("stream-1", service.current().orElseThrow().cacheVersion());
   }
 
   @Test
@@ -214,6 +233,13 @@ class ConfigCacheServiceTest {
   private static ConfigDataV1 config(String version) {
     ConfigDataV1 config = new ConfigDataV1();
     config.setVersion(version);
+    return config;
+  }
+
+  private static ConfigDataV1 configWithStation(String version) {
+    ConfigDataV1 config = config(version);
+    config.getStations().put(
+        "station-1", JsonNodeFactory.instance.objectNode().put("name", "station"));
     return config;
   }
 }
