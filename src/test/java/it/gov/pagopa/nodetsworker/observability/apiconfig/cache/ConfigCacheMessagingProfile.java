@@ -10,6 +10,7 @@ public class ConfigCacheMessagingProfile implements QuarkusTestProfile {
     return Map.of(
         "apiconfig-cache.reader.enabled", "true",
         "mp.messaging.incoming.nodo-dei-pagamenti-cache.connector", "smallrye-in-memory",
+        "quarkus.kafka.devservices.enabled", "false",
         "quarkus.scheduler.enabled", "false");
   }
 }
