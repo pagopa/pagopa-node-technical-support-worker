@@ -76,6 +76,18 @@ class PaVerifyPaymentNoticeXmlTest {
     }
 
     @Test
+    void rejectsMultiplePaymentNoticeResponsesInSoapBody() {
+        String xml = """
+                <Envelope xmlns="%s"><Body>
+                  <paVerifyPaymentNoticeRes xmlns="%s"><outcome xmlns="">OK</outcome></paVerifyPaymentNoticeRes>
+                  <paVerifyPaymentNoticeRes xmlns="%s"/>
+                </Body></Envelope>
+                """.formatted(SOAP_NS, PA_NS, PA_NS);
+
+        assertInvalidResponse(xml);
+    }
+
+    @Test
     void parsesResponseUsingDifferentNamespacePrefixes() {
         String xml = """
                 <s:Envelope xmlns:s="%s">

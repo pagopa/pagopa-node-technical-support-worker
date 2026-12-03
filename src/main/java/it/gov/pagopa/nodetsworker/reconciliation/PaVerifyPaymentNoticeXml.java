@@ -111,6 +111,9 @@ public final class PaVerifyPaymentNoticeXml {
                         if (!PA_NS.equals(namespace) || !"paVerifyPaymentNoticeRes".equals(localName)) {
                             throw invalidResponse();
                         }
+                        if (responseSeen) {
+                            throw invalidResponse();
+                        }
                         responseSeen = true;
                     } else if (parentDepth == 3 && namespace.isEmpty() && "outcome".equals(localName)) {
                         if (outcomeSeen) {
