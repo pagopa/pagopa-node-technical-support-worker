@@ -6,7 +6,6 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import java.math.BigInteger;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -89,7 +88,7 @@ public class ConfigCacheService {
         return;
       }
 
-      Map<String, Map<String, String>> stationMapping =
+      CreditorInstitutionStationsMapping stationMapping =
           CreditorInstitutionStationsMappingFactory.create(
               config.getCreditorInstitutionStations());
       snapshot.set(

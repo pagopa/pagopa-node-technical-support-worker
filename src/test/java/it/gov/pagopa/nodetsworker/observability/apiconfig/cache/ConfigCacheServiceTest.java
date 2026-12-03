@@ -62,6 +62,29 @@ class ConfigCacheServiceTest {
   }
 
   @Test
+  void snapshotExposesTypedStationMappingWithDirectJsonShape() throws Exception {
+    when(client.cache(anyList())).thenReturn(configFromJson("""
+        {"version":"api-1","creditorInstitutionStations":{
+          "station":{"creditor_institution_code":"ci","station_code":"station","aux_digit":1}
+        }}
+        """));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onStart(null);
+
+    ConfigSnapshot snapshot = service.current().orElseThrow();
+    Object mapping = stationMapping(snapshot);
+    ObjectMapper mapper = new ObjectMapper();
+
+    assertEquals("CreditorInstitutionStationsMapping", mapping.getClass().getSimpleName());
+    assertEquals("{\"ci\":{\"1\":\"station\"}}", mapper.writeValueAsString(mapping));
+    assertEquals(
+        "{\"ci\":{\"1\":\"station\"}}",
+        mapper.readTree(mapper.writeValueAsString(snapshot))
+            .get("creditorInstitutionStationsMapping")
+            .toString());
+  }
+
+  @Test
   void startupBuildsImmutableStationMappingOnceFromValidSourceRecords() throws Exception {
     String json = """
         {
@@ -108,9 +131,11 @@ class ConfigCacheServiceTest {
         Map.entry("315", "station-string-app")));
 
     Object mapping = stationMapping(snapshot);
-    assertEquals(expected, mapping);
+    Map<String, Map<String, String>> mappingContents =
+        ((CreditorInstitutionStationsMapping) mapping).asMap();
+    assertEquals(expected, mappingContents);
     assertSame(mapping, stationMapping(snapshot));
-    Map<?, ?> outer = (Map<?, ?>) mapping;
+    Map<?, ?> outer = mappingContents;
     Map<?, ?> inner = (Map<?, ?>) outer.get("ci");
     assertThrows(
         UnsupportedOperationException.class, () -> putRaw(outer, "new-ci", Map.of()));
@@ -139,7 +164,9 @@ class ConfigCacheServiceTest {
         () -> service.onCacheUpdate(event("stream-1", "1")));
 
     assertSame(previous, service.current().orElseThrow());
-    assertEquals(Map.of("ci", Map.of("1", "station-a")), stationMapping(previous));
+    assertEquals(
+        Map.of("ci", Map.of("1", "station-a")),
+        ((CreditorInstitutionStationsMapping) stationMapping(previous)).asMap());
     assertTrue(records.stream()
         .anyMatch(record -> record.getMessage().contains("API Config cache refresh failed")));
   }

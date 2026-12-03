@@ -11,16 +11,16 @@ final class CreditorInstitutionStationsMappingFactory {
 
   private CreditorInstitutionStationsMappingFactory() {}
 
-  static Map<String, Map<String, String>> create(Map<String, JsonNode> source) {
+  static CreditorInstitutionStationsMapping create(Map<String, JsonNode> source) {
     Map<String, Map<String, String>> result = new LinkedHashMap<>();
     if (source == null) {
-      return result;
+      return new CreditorInstitutionStationsMapping(result);
     }
 
     for (JsonNode record : source.values()) {
       addRecord(result, record);
     }
-    return result;
+    return new CreditorInstitutionStationsMapping(result);
   }
 
   private static void addRecord(Map<String, Map<String, String>> result, JsonNode record) {
