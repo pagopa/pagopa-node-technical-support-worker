@@ -20,9 +20,8 @@ public class ConfigCacheService {
   private static final List<String> CONFIG_KEYS = List.of(
       "stations",
       "creditorInstitutions",
-      "psps",
-      "creditorInstitutionStations",
-      "pspBrokers");
+      "creditorInstitutionStations"
+  );
 
   private final ApiConfigCacheClient client;
   private final boolean enabled;
