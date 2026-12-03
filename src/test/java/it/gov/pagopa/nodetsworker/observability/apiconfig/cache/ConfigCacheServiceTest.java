@@ -3,6 +3,7 @@ package it.gov.pagopa.nodetsworker.observability.apiconfig.cache;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -144,6 +145,59 @@ class ConfigCacheServiceTest {
   }
 
   @Test
+  void duplicateStationMappingsForSameStationAreAcceptedAndGroupedByCreditor() throws Exception {
+    when(client.cache(anyList())).thenReturn(configFromJson("""
+        {
+          "version":"api-1",
+          "creditorInstitutionStations":{
+            "first":{"creditor_institution_code":"ci-1","station_code":"station-a","segregation_code":4,"application_code":3,"aux_digit":0},
+            "duplicate":{"creditor_institution_code":"ci-1","station_code":"station-a","segregation_code":4,"application_code":3,"aux_digit":0},
+            "other-creditor":{"creditor_institution_code":"ci-2","station_code":"station-b","segregation_code":4,"application_code":3,"aux_digit":0}
+          }
+        }
+        """));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+
+    service.onStart(null);
+
+    assertEquals(
+        Map.of(
+            "ci-1", Map.of("004", "station-a", "003", "station-a"),
+            "ci-2", Map.of("004", "station-b", "003", "station-b")),
+        ((CreditorInstitutionStationsMapping) stationMapping(service.current().orElseThrow()))
+            .asMap());
+  }
+
+  @Test
+  void missingAndNullCodesOmitOnlyTheirOwnDerivedMappings() throws Exception {
+    when(client.cache(anyList())).thenReturn(configFromJson("""
+        {
+          "version":"api-1",
+          "creditorInstitutionStations":{
+            "missing-segregation":{"creditor_institution_code":"ci","station_code":"station-missing-segregation","application_code":7,"aux_digit":0},
+            "null-segregation":{"creditor_institution_code":"ci","station_code":"station-null-segregation","segregation_code":null,"application_code":8,"aux_digit":0},
+            "missing-application":{"creditor_institution_code":"ci","station_code":"station-missing-application","segregation_code":9,"aux_digit":0},
+            "null-application":{"creditor_institution_code":"ci","station_code":"station-null-application","segregation_code":10,"application_code":null,"aux_digit":0}
+          }
+        }
+        """));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+
+    service.onStart(null);
+
+    assertEquals(
+        Map.of(
+            "ci",
+            Map.of(
+                "007", "station-missing-segregation",
+                "008", "station-null-segregation",
+                "009", "station-missing-application",
+                "010", "station-null-application")),
+        ((CreditorInstitutionStationsMapping) stationMapping(service.current().orElseThrow()))
+            .asMap());
+  }
+
+  @Test
   void conflictingStationMappingsRetainPublishedSnapshotAndLogWarning() throws Exception {
     when(client.cache(anyList()))
         .thenReturn(configFromJson("""
@@ -200,6 +254,36 @@ class ConfigCacheServiceTest {
     assertEquals("api-2", snapshot.apiVersion());
     assertEquals("stream-1", snapshot.cacheVersion());
     assertEquals("10", snapshot.eventVersion());
+  }
+
+  @Test
+  void successfulRefreshPublishesSnapshotWithNewStationMapping() throws Exception {
+    when(client.cache(anyList()))
+        .thenReturn(configFromJson("""
+            {"version":"api-1","creditorInstitutionStations":{
+              "station":{"creditor_institution_code":"ci","station_code":"station-before","segregation_code":1,"application_code":2,"aux_digit":0}
+            }}
+            """))
+        .thenReturn(configFromJson("""
+            {"version":"api-2","creditorInstitutionStations":{
+              "station":{"creditor_institution_code":"ci","station_code":"station-after","segregation_code":4,"application_code":3,"aux_digit":0}
+            }}
+            """));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onStart(null);
+    ConfigSnapshot previous = service.current().orElseThrow();
+
+    service.onCacheUpdate(event("stream-1", "10"));
+
+    ConfigSnapshot refreshed = service.current().orElseThrow();
+    assertNotSame(previous, refreshed);
+    assertEquals("api-2", refreshed.apiVersion());
+    assertEquals(
+        Map.of("ci", Map.of("004", "station-after", "003", "station-after")),
+        ((CreditorInstitutionStationsMapping) stationMapping(refreshed)).asMap());
+    assertEquals(
+        Map.of("ci", Map.of("001", "station-before", "002", "station-before")),
+        ((CreditorInstitutionStationsMapping) stationMapping(previous)).asMap());
   }
 
   @Test
