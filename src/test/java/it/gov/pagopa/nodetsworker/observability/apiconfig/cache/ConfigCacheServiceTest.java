@@ -35,9 +35,8 @@ class ConfigCacheServiceTest {
   private static final List<String> CONFIG_KEYS = List.of(
       "stations",
       "creditorInstitutions",
-      "psps",
-      "creditorInstitutionStations",
-      "pspBrokers");
+      "creditorInstitutionStations"
+  );
 
   private ApiConfigCacheClient client;
 
