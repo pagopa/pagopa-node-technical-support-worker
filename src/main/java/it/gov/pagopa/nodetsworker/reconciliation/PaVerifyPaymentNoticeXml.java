@@ -151,11 +151,10 @@ public final class PaVerifyPaymentNoticeXml {
                     }
                     QName current = elements.pop();
                     if (collecting != null && current.getLocalPart().equals(collecting)) {
-                        String value = text.toString().trim();
                         if ("outcome".equals(collecting)) {
-                            outcome = value;
+                            outcome = text.toString().trim();
                         } else {
-                            faultCode = value;
+                            faultCode = text.toString();
                         }
                         collecting = null;
                     }

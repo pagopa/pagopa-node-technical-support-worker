@@ -64,6 +64,13 @@ class PaVerifyPaymentNoticeXmlTest {
     }
 
     @Test
+    void preservesSurroundingWhitespaceInFaultCode() {
+        assertEquals(" PAA_PAGAMENTO_DUPLICATO ",
+                PaVerifyPaymentNoticeXml.parseResponse(response("KO",
+                        "<fault xmlns=\"\"><faultCode> PAA_PAGAMENTO_DUPLICATO </faultCode></fault>")));
+    }
+
+    @Test
     void parsesAnyNonblankKoFaultCodeWithoutInterpretingIt() {
         assertEquals("PAA_NOT_READY",
                 PaVerifyPaymentNoticeXml.parseResponse(response("KO",
