@@ -2,8 +2,10 @@ package it.gov.pagopa.nodetsworker.observability.apiconfig.cache;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
@@ -11,10 +13,14 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import jakarta.ws.rs.ProcessingException;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.logging.Handler;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
@@ -53,6 +59,106 @@ class ConfigCacheServiceTest {
     ArgumentCaptor<List<String>> keys = ArgumentCaptor.forClass(List.class);
     verify(client).cache(keys.capture());
     assertEquals(CONFIG_KEYS, keys.getValue());
+  }
+
+  @Test
+  void startupBuildsImmutableStationMappingOnceFromValidSourceRecords() throws Exception {
+    String json = """
+        {
+          "version":"api-1",
+          "creditorInstitutionStations":{
+            "null-aux":{"creditor_institution_code":"ci","station_code":"station-null","segregation_code":1,"application_code":2,"aux_digit":null},
+            "zero-aux":{"creditor_institution_code":"ci","station_code":"station-zero","segregation_code":4,"application_code":3,"aux_digit":0},
+            "one-aux":{"creditor_institution_code":"ci","station_code":"station-one","segregation_code":7,"application_code":8,"aux_digit":1},
+            "two-aux":{"creditor_institution_code":"ci","station_code":"station-two","segregation_code":7,"application_code":8,"aux_digit":2},
+            "three-aux":{"creditor_institution_code":"ci","station_code":"station-three","segregation_code":5,"application_code":6,"aux_digit":3},
+            "large-integer":{"creditor_institution_code":"ci","station_code":"station-large","segregation_code":922337203685477580812345,"application_code":0,"aux_digit":0},
+            "decimal-segregation":{"creditor_institution_code":"ci","station_code":"station-decimal-seg","segregation_code":1.0,"application_code":12,"aux_digit":null},
+            "exponent-application":{"creditor_institution_code":"ci","station_code":"station-exponent-app","segregation_code":13,"application_code":2e0,"aux_digit":null},
+            "negative-segregation":{"creditor_institution_code":"ci","station_code":"station-negative-seg","segregation_code":-1,"application_code":14,"aux_digit":null},
+            "string-application":{"creditor_institution_code":"ci","station_code":"station-string-app","segregation_code":15,"application_code":"16","aux_digit":null},
+            "missing-aux":{"creditor_institution_code":"ci","station_code":"station-missing-aux","segregation_code":1,"application_code":2},
+            "invalid-aux":{"creditor_institution_code":"ci","station_code":"station-invalid-aux","segregation_code":1,"application_code":2,"aux_digit":4},
+            "blank-creditor":{"creditor_institution_code":"  ","station_code":"station-blank-ci","segregation_code":1,"application_code":2,"aux_digit":null},
+            "blank-station":{"creditor_institution_code":"ci","station_code":"\\t","segregation_code":1,"application_code":2,"aux_digit":null}
+          }
+        }
+        """;
+    when(client.cache(anyList())).thenReturn(new ObjectMapper().readValue(json, ConfigDataV1.class));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+
+    service.onStart(null);
+
+    ConfigSnapshot snapshot = service.current().orElseThrow();
+    Map<String, Map<String, String>> expected = new LinkedHashMap<>();
+    expected.put("ci", Map.ofEntries(
+        Map.entry("301", "station-null"),
+        Map.entry("002", "station-null"),
+        Map.entry("004", "station-zero"),
+        Map.entry("003", "station-zero"),
+        Map.entry("1", "station-one"),
+        Map.entry("2", "station-two"),
+        Map.entry("305", "station-three"),
+        Map.entry("306", "station-three"),
+        Map.entry("0922337203685477580812345", "station-large"),
+        Map.entry("000", "station-large"),
+        Map.entry("012", "station-decimal-seg"),
+        Map.entry("313", "station-exponent-app"),
+        Map.entry("014", "station-negative-seg"),
+        Map.entry("315", "station-string-app")));
+
+    Object mapping = stationMapping(snapshot);
+    assertEquals(expected, mapping);
+    assertSame(mapping, stationMapping(snapshot));
+    Map<?, ?> outer = (Map<?, ?>) mapping;
+    Map<?, ?> inner = (Map<?, ?>) outer.get("ci");
+    assertThrows(
+        UnsupportedOperationException.class, () -> putRaw(outer, "new-ci", Map.of()));
+    assertThrows(
+        UnsupportedOperationException.class, () -> putRaw(inner, "new-key", "new-station"));
+  }
+
+  @Test
+  void conflictingStationMappingsRetainPublishedSnapshotAndLogWarning() throws Exception {
+    when(client.cache(anyList()))
+        .thenReturn(configFromJson("""
+            {"version":"api-1","creditorInstitutionStations":{
+              "first":{"creditor_institution_code":"ci","station_code":"station-a","aux_digit":1}
+            }}
+            """))
+        .thenReturn(configFromJson("""
+            {"version":"api-2","creditorInstitutionStations":{
+              "first":{"creditor_institution_code":"ci","station_code":"station-a","aux_digit":1},
+              "conflict":{"creditor_institution_code":"ci","station_code":"station-b","aux_digit":1}
+            }}
+            """));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+    service.onStart(null);
+    ConfigSnapshot previous = service.current().orElseThrow();
+    List<LogRecord> records = captureRefreshLogs(
+        () -> service.onCacheUpdate(event("stream-1", "1")));
+
+    assertSame(previous, service.current().orElseThrow());
+    assertEquals(Map.of("ci", Map.of("1", "station-a")), stationMapping(previous));
+    assertTrue(records.stream()
+        .anyMatch(record -> record.getMessage().contains("API Config cache refresh failed")));
+  }
+
+  @Test
+  void conflictingStartupMappingLeavesSnapshotEmptyAndLogsWarning() throws Exception {
+    when(client.cache(anyList())).thenReturn(configFromJson("""
+        {"version":"api-1","creditorInstitutionStations":{
+          "first":{"creditor_institution_code":"ci","station_code":"station-a","aux_digit":1},
+          "conflict":{"creditor_institution_code":"ci","station_code":"station-b","aux_digit":1}
+        }}
+        """));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+
+    List<LogRecord> records = captureRefreshLogs(() -> service.onStart(null));
+
+    assertTrue(service.current().isEmpty());
+    assertTrue(records.stream()
+        .anyMatch(record -> record.getMessage().contains("API Config cache refresh failed")));
   }
 
   @Test
@@ -282,5 +388,54 @@ class ConfigCacheServiceTest {
     config.getStations().put(
         "station-1", JsonNodeFactory.instance.objectNode().put("name", "station"));
     return config;
+  }
+
+  private static ConfigDataV1 configFromJson(String json) throws Exception {
+    return new ObjectMapper().readValue(json, ConfigDataV1.class);
+  }
+
+  private static Object stationMapping(ConfigSnapshot snapshot) throws Exception {
+    Method accessor = null;
+    for (Method method : snapshot.getClass().getMethods()) {
+      if (method.getName().equals("creditorInstitutionStationsMapping")
+          && method.getParameterCount() == 0) {
+        accessor = method;
+        break;
+      }
+    }
+    assertNotNull(accessor, "ConfigSnapshot must expose creditorInstitutionStationsMapping()");
+    return accessor.invoke(snapshot);
+  }
+
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  private static void putRaw(Map<?, ?> map, Object key, Object value) {
+    ((Map) map).put(key, value);
+  }
+
+  private static List<LogRecord> captureRefreshLogs(Runnable action) {
+    List<LogRecord> records = new ArrayList<>();
+    Logger logger = Logger.getLogger(ConfigCacheService.class.getName());
+    Level previousLevel = logger.getLevel();
+    Handler handler = new Handler() {
+      @Override
+      public void publish(LogRecord record) {
+        records.add(record);
+      }
+
+      @Override
+      public void flush() {}
+
+      @Override
+      public void close() {}
+    };
+    logger.setLevel(Level.ALL);
+    logger.addHandler(handler);
+    try {
+      action.run();
+    } finally {
+      logger.removeHandler(handler);
+      logger.setLevel(previousLevel);
+    }
+    return records;
   }
 }

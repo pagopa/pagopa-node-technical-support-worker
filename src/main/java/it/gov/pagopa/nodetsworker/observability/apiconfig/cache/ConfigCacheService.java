@@ -6,6 +6,7 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import java.math.BigInteger;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
@@ -88,7 +89,12 @@ public class ConfigCacheService {
         return;
       }
 
-      snapshot.set(new ConfigSnapshot(config.getVersion(), cacheVersion, eventVersion, config));
+      Map<String, Map<String, String>> stationMapping =
+          CreditorInstitutionStationsMappingFactory.create(
+              config.getCreditorInstitutionStations());
+      snapshot.set(
+          new ConfigSnapshot(
+              config.getVersion(), cacheVersion, eventVersion, config, stationMapping));
     } catch (RuntimeException exception) {
       LOG.warnf(
           "API Config cache refresh failed: cacheVersion=%s eventVersion=%s failureType=%s",
