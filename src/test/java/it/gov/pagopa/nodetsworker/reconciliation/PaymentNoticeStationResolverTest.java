@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import it.gov.pagopa.nodetsworker.observability.apiconfig.cache.ConfigDataV1;
+import it.gov.pagopa.nodetsworker.observability.apiconfig.cache.CreditorInstitutionStationsMapping;
 import it.gov.pagopa.nodetsworker.observability.apiconfig.cache.ConfigSnapshot;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -69,9 +70,40 @@ class PaymentNoticeStationResolverTest {
         () -> resolve(invalidAuxSnapshot, auxDigit + "23", CREDITOR_CODE));
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {4, 5, 6, 7, 8, 9})
+  void rejectsUnsupportedAuxiliaryDigitsEvenWhenMappingIsInjected(int auxDigit) {
+    String stationId = "station-aux-" + auxDigit;
+    ConfigDataV1 configData = configData();
+    configData.getStations().put(stationId, stationNode(
+        "broker-" + auxDigit,
+        "http://station-" + auxDigit,
+        8080 + auxDigit,
+        "/service-" + auxDigit,
+        "host-" + auxDigit,
+        9080 + auxDigit,
+        "/pof-" + auxDigit));
+    ConfigSnapshot injectedMappingSnapshot = new ConfigSnapshot(
+        "api-v1",
+        "cache-v1",
+        "event-v1",
+        configData,
+        new CreditorInstitutionStationsMapping(
+            Map.of(CREDITOR_CODE, Map.of(auxDigit + "23", stationId))));
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> resolve(injectedMappingSnapshot, auxDigit + "23", CREDITOR_CODE));
+  }
+
   @Test
   void rejectsNullSnapshot() {
     assertThrows(IllegalArgumentException.class, () -> resolve(null, "001", CREDITOR_CODE));
+  }
+
+  @Test
+  void rejectsNullPayment() {
+    assertThrows(IllegalArgumentException.class, () -> RESOLVER.resolve(snapshot(), null));
   }
 
   @Test

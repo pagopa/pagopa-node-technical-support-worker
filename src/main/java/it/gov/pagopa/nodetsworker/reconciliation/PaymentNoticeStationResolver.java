@@ -16,6 +16,10 @@ public final class PaymentNoticeStationResolver {
 
     String noticeId = payment.noticeId();
     validateNoticeId(noticeId);
+    if (noticeId.charAt(0) > '3') {
+      throw new IllegalStateException(
+          "Unsupported auxiliary digit " + noticeId.charAt(0) + " in notice ID");
+    }
 
     String lookupKey = lookupKey(noticeId);
     Map<String, String> creditorStations =
