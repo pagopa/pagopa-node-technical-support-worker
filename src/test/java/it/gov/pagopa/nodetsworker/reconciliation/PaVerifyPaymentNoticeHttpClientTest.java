@@ -26,6 +26,17 @@ class PaVerifyPaymentNoticeHttpClientTest {
   private static final String SENTINEL_RESPONSE = "private-response-secret";
 
   @Test
+  void injectsDirectIpFromRequiredConfigurationKey() throws Exception {
+    org.eclipse.microprofile.config.inject.ConfigProperty directIpProperty =
+        PaVerifyPaymentNoticeHttpClient.class
+            .getConstructor(String.class, String.class, String.class, long.class, long.class)
+            .getParameters()[0]
+            .getAnnotation(org.eclipse.microprofile.config.inject.ConfigProperty.class);
+
+    assertEquals("reconciliation.direct-connection-ip", directIpProperty.name());
+  }
+
+  @Test
   void sendsDirectPostUsingStationConnectionAndNormalizedPath() throws Exception {
     AtomicReference<String> requestPath = new AtomicReference<>();
     AtomicReference<String> requestContentType = new AtomicReference<>();

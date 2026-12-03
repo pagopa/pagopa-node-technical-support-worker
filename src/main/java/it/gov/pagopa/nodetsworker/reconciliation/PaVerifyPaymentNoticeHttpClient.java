@@ -27,7 +27,7 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
   @Inject
   public PaVerifyPaymentNoticeHttpClient(
       @ConfigProperty(
-              name = "reconciliation.pa-verify-payment-notice.direct-ip",
+              name = "reconciliation.direct-connection-ip",
               defaultValue = "")
           String directIp,
       @ConfigProperty(
