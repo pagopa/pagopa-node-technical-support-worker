@@ -21,6 +21,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -32,6 +33,34 @@ class PaVerifyPaymentNoticeHttpClientTest {
   private static final String XML = "<soap:Envelope>payment-secret-987</soap:Envelope>";
   private static final String SENTINEL_KEY = "subscription-secret-abc";
   private static final String SENTINEL_RESPONSE = "private-response-secret";
+
+  @Test
+  void declaresReconciliationConfigurationBindingsInApplicationProperties() throws Exception {
+    Properties properties = new Properties();
+    try (var input =
+        PaVerifyPaymentNoticeHttpClient.class
+            .getClassLoader()
+            .getResourceAsStream("application.properties")) {
+      assertTrue(input != null, "application.properties must be on the test classpath");
+      properties.load(input);
+    }
+
+    assertEquals(
+        "${RECONCILIATION_DIRECT_CONNECTION_IP:}",
+        properties.getProperty("reconciliation.direct-connection-ip"));
+    assertEquals(
+        "${RECONCILIATION_FORWARDER_URL:}",
+        properties.getProperty("reconciliation.forwarder.url"));
+    assertEquals(
+        "${RECONCILIATION_FORWARDER_SUBSCRIPTION_KEY:}",
+        properties.getProperty("reconciliation.forwarder.subscription-key"));
+    assertEquals(
+        "${RECONCILIATION_HTTP_CONNECT_TIMEOUT_MS:2000}",
+        properties.getProperty("reconciliation.http.connect-timeout-ms"));
+    assertEquals(
+        "${RECONCILIATION_HTTP_READ_TIMEOUT_MS:7000}",
+        properties.getProperty("reconciliation.http.read-timeout-ms"));
+  }
 
   @Test
   void injectsConfigurationFromRequiredKeysAndDefaults() throws Exception {
