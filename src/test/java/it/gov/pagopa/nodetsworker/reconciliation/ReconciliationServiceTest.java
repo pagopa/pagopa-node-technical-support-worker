@@ -8,6 +8,7 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Properties;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -65,9 +66,9 @@ class ReconciliationServiceTest {
                 (node, p) -> {
                     lookedUp.add(p.id());
                     if (failingLookups.contains(p.id())) {
-                        throw new IllegalStateException("lookup down");
+                        throw new IllegalStateException("SOAP transport failure");
                     }
-                    return p.id() == 2L ? "TRIGGER" : "OTHER";
+                    return p.id() == 2L ? "PAA_PAGAMENTO_DUPLICATO" : "PAA_PAGAMENTO_SCONOSCIUTO";
                 },
                 (node, p) -> {
                     followedUp.add(p.id());
@@ -75,7 +76,7 @@ class ReconciliationServiceTest {
                         throw new IllegalStateException("follow-up down");
                     }
                 },
-                START, List.of("NOTIFIED", "NOTICE_SENT"), "TRIGGER");
+                START, List.of("NOTIFIED", "NOTICE_SENT"), "PAA_PAGAMENTO_DUPLICATO");
     }
 
     private void runOnce() {
@@ -89,6 +90,19 @@ class ReconciliationServiceTest {
             rs.next();
             return rs.getLong(1);
         }
+    }
+
+    @Test
+    void applicationPropertiesUseDuplicatePaymentAsTheStep3Trigger() throws Exception {
+        Properties properties = new Properties();
+        try (var input = getClass().getClassLoader().getResourceAsStream("application.properties")) {
+            assertTrue(input != null, "application.properties must be on the test classpath");
+            properties.load(input);
+        }
+
+        assertEquals(
+                "${RECONCILIATION_STEP3_TRIGGER_STATUS_CODE:PAA_PAGAMENTO_DUPLICATO}",
+                properties.getProperty("reconciliation.step3-trigger-status-code"));
     }
 
     @Test
@@ -123,12 +137,15 @@ class ReconciliationServiceTest {
         runOnce();
 
         assertEquals(1, count(""));
-        assertEquals(1, count("WHERE step2_state = 'PENDING' AND attempts = 1 AND last_error IS NOT NULL"));
+        assertEquals(1, count("WHERE step2_state = 'PENDING' AND attempts = 1 AND last_error = "
+                + "'java.lang.IllegalStateException: SOAP transport failure'"));
         assertTrue(followedUp.isEmpty());
 
         failingLookups.clear();
+        lookedUp.clear();
         service.processQueue(NODE, dataSource);
 
+        assertEquals(List.of(2L), lookedUp);
         assertEquals(List.of(2L), followedUp);
         assertEquals(0, count(""));
     }
