@@ -18,24 +18,19 @@ public final class PaymentNoticeStationResolver {
     validateNoticeId(noticeId);
     if (noticeId.charAt(0) > '3') {
       throw new IllegalStateException(
-          "Unsupported auxiliary digit " + noticeId.charAt(0) + " in notice ID");
+          "Unsupported auxiliary digit in notice ID");
     }
 
     String lookupKey = lookupKey(noticeId);
     Map<String, String> creditorStations =
         snapshot.creditorInstitutionStationsMapping().value().get(payment.paFiscalCode());
     if (creditorStations == null) {
-      throw new IllegalStateException(
-          "No station mappings for creditor institution " + payment.paFiscalCode());
+      throw new IllegalStateException("No station mappings for payment creditor");
     }
 
     String stationCode = creditorStations.get(lookupKey);
     if (stationCode == null || stationCode.isBlank()) {
-      throw new IllegalStateException(
-          "No station mapping for creditor institution "
-              + payment.paFiscalCode()
-              + " and notice lookup key "
-              + lookupKey);
+      throw new IllegalStateException("No station mapping for payment notice");
     }
 
     var configData = snapshot.configData();
@@ -44,7 +39,7 @@ public final class PaymentNoticeStationResolver {
     }
     JsonNode station = configData.getStations().get(stationCode);
     if (station == null || !station.isObject()) {
-      throw new IllegalStateException("No station record for station code " + stationCode);
+      throw new IllegalStateException("Configured station record is unavailable");
     }
 
     JsonNode brokerCodeNode = station.get("broker_code");
@@ -52,7 +47,7 @@ public final class PaymentNoticeStationResolver {
         || !brokerCodeNode.isTextual()
         || brokerCodeNode.textValue().isBlank()) {
       throw new IllegalStateException(
-          "Station " + stationCode + " is missing a nonblank broker_code");
+          "Configured station is missing required broker_code");
     }
 
     return new ResolvedStation(

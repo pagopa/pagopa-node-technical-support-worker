@@ -1,6 +1,7 @@
 package it.gov.pagopa.nodetsworker.reconciliation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -19,6 +20,10 @@ class PaymentNoticeStationResolverTest {
 
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
   private static final String CREDITOR_CODE = "12345678901";
+  private static final String SENTINEL_PA_CODE = "98765432109";
+  private static final String SENTINEL_NOTICE_ID = "312987654321";
+  private static final String SENTINEL_NOTICE_PREFIX = "312";
+  private static final String SENTINEL_STATION_CODE = "secret-station-code";
   private static final PaymentNoticeStationResolver RESOLVER = new PaymentNoticeStationResolver();
 
   @Test
@@ -108,37 +113,34 @@ class PaymentNoticeStationResolverTest {
 
   @Test
   void rejectsMissingCreditorMapping() {
-    assertThrows(IllegalStateException.class, () -> resolve(snapshot(), "001", "missing"));
+    assertSafeResolverFailure(snapshot(), "No station mappings for payment creditor");
   }
 
   @Test
   void rejectsMissingLookupKey() {
-    assertThrows(IllegalStateException.class, () -> resolve(snapshot(), "999", CREDITOR_CODE));
+    assertSafeResolverFailure(
+        snapshotWithMapping(Map.of("001", "station-aux-0")),
+        "No station mapping for payment notice");
   }
 
   @Test
   void rejectsStationCodeWithoutStationRecord() {
     ConfigDataV1 configData = configData();
-    configData.getCreditorInstitutionStations().clear();
-    configData.getCreditorInstitutionStations().put(
-        "missing-station",
-        json("""
-            {"creditor_institution_code":"%s","station_code":"does-not-exist","aux_digit":0,
-             "segregation_code":1}
-            """.formatted(CREDITOR_CODE)));
     ConfigSnapshot missingStationSnapshot =
-        new ConfigSnapshot("api-v1", "cache-v1", "event-v1", configData);
-
-    assertThrows(IllegalStateException.class,
-        () -> resolve(missingStationSnapshot, "001", CREDITOR_CODE));
+        snapshotWithMapping(configData, Map.of(SENTINEL_NOTICE_PREFIX, SENTINEL_STATION_CODE));
+    assertSafeResolverFailure(missingStationSnapshot, "Configured station record is unavailable");
   }
 
   @Test
   void rejectsStationWithoutBrokerCode() {
-    assertThrows(IllegalStateException.class,
-        () -> resolve(snapshotWithStation("station-aux-0", """
+    ConfigDataV1 configData = configData();
+    configData.getStations().put(SENTINEL_STATION_CODE, json("""
             {"connection":{"protocol":"http"}}
-            """), "001", CREDITOR_CODE));
+            """));
+    assertSafeResolverFailure(
+        snapshotWithMapping(
+            configData, Map.of(SENTINEL_NOTICE_PREFIX, SENTINEL_STATION_CODE)),
+        "Configured station is missing required broker_code");
   }
 
   @Test
@@ -175,6 +177,34 @@ class PaymentNoticeStationResolverTest {
     ConfigDataV1 configData = configData();
     configData.getStations().put(stationId, json(stationValue));
     return new ConfigSnapshot("api-v1", "cache-v1", "event-v1", configData);
+  }
+
+  private static ConfigSnapshot snapshotWithMapping(Map<String, String> mappings) {
+    return snapshotWithMapping(configData(), mappings);
+  }
+
+  private static ConfigSnapshot snapshotWithMapping(
+      ConfigDataV1 configData, Map<String, String> mappings) {
+    return new ConfigSnapshot(
+        "api-v1",
+        "cache-v1",
+        "event-v1",
+        configData,
+        new CreditorInstitutionStationsMapping(Map.of(SENTINEL_PA_CODE, mappings)));
+  }
+
+  private static void assertSafeResolverFailure(ConfigSnapshot snapshot, String expectedMessage) {
+    IllegalStateException exception =
+        assertThrows(
+            IllegalStateException.class,
+            () -> resolve(snapshot, SENTINEL_NOTICE_ID, SENTINEL_PA_CODE));
+
+    assertEquals(expectedMessage, exception.getMessage());
+    String exceptionText = exception.toString();
+    assertFalse(exceptionText.contains(SENTINEL_PA_CODE));
+    assertFalse(exceptionText.contains(SENTINEL_NOTICE_ID));
+    assertFalse(exceptionText.contains(SENTINEL_NOTICE_PREFIX));
+    assertFalse(exceptionText.contains(SENTINEL_STATION_CODE));
   }
 
   private static ConfigDataV1 configData() {
