@@ -21,6 +21,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -66,7 +67,7 @@ class PaVerifyPaymentNoticeHttpClientTest {
   void injectsConfigurationFromRequiredKeysAndDefaults() throws Exception {
     var parameters =
         PaVerifyPaymentNoticeHttpClient.class
-            .getConstructor(String.class, String.class, String.class, long.class, long.class)
+            .getConstructor(Optional.class, Optional.class, Optional.class, long.class, long.class)
             .getParameters();
 
     assertConfigProperty(parameters[0], "reconciliation.direct-connection-ip", "");
@@ -77,10 +78,22 @@ class PaVerifyPaymentNoticeHttpClientTest {
   }
 
   @Test
+  void representsOptionalRoutingConfigurationAsOptionalValues() throws Exception {
+    var parameters =
+        PaVerifyPaymentNoticeHttpClient.class
+            .getConstructor(Optional.class, Optional.class, Optional.class, long.class, long.class)
+            .getParameters();
+
+    assertEquals(Optional.class, parameters[0].getType());
+    assertEquals(Optional.class, parameters[1].getType());
+    assertEquals(Optional.class, parameters[2].getType());
+  }
+
+  @Test
   void passesConfiguredTimeoutDefaultsToTheHttpClientBuilder() throws Exception {
     var parameters =
         PaVerifyPaymentNoticeHttpClient.class
-            .getConstructor(String.class, String.class, String.class, long.class, long.class)
+            .getConstructor(Optional.class, Optional.class, Optional.class, long.class, long.class)
             .getParameters();
     long connectTimeout =
         Long.parseLong(
@@ -340,7 +353,11 @@ class PaVerifyPaymentNoticeHttpClientTest {
   private static PaVerifyPaymentNoticeHttpClient client(
       String directIp, String forwarderUrl, String key, long connectTimeout, long readTimeout) {
     return new PaVerifyPaymentNoticeHttpClient(
-        directIp, forwarderUrl, key, connectTimeout, readTimeout);
+        Optional.ofNullable(directIp),
+        Optional.ofNullable(forwarderUrl),
+        Optional.ofNullable(key),
+        connectTimeout,
+        readTimeout);
   }
 
   private static ResolvedStation forwardedStation() {

@@ -12,6 +12,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
@@ -29,15 +30,15 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
       @ConfigProperty(
               name = "reconciliation.direct-connection-ip",
               defaultValue = "")
-          String directIp,
+          Optional<String> directIp,
       @ConfigProperty(
               name = "reconciliation.forwarder.url",
               defaultValue = "")
-          String forwarderBaseUrl,
+          Optional<String> forwarderBaseUrl,
       @ConfigProperty(
               name = "reconciliation.forwarder.subscription-key",
               defaultValue = "")
-          String forwarderSubscriptionKey,
+          Optional<String> forwarderSubscriptionKey,
       @ConfigProperty(
               name = "reconciliation.http.connect-timeout-ms",
               defaultValue = "2000")
@@ -49,9 +50,9 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
     if (connectTimeoutMillis <= 0 || readTimeoutMillis <= 0) {
       throw new IllegalArgumentException("HTTP client timeouts must be positive");
     }
-    this.directIp = directIp;
-    this.forwarderBaseUrl = forwarderBaseUrl;
-    this.forwarderSubscriptionKey = forwarderSubscriptionKey;
+    this.directIp = directIp.orElse("");
+    this.forwarderBaseUrl = forwarderBaseUrl.orElse("");
+    this.forwarderSubscriptionKey = forwarderSubscriptionKey.orElse("");
     this.client = createClient(ClientBuilder.newBuilder(), connectTimeoutMillis, readTimeoutMillis);
   }
 
