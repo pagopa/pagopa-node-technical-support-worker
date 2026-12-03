@@ -75,6 +75,7 @@ public final class PaVerifyPaymentNoticeXml {
 
             Deque<QName> elements = new ArrayDeque<>();
             boolean rootSeen = false;
+            boolean bodySeen = false;
             boolean responseSeen = false;
             boolean outcomeSeen = false;
             boolean faultSeen = false;
@@ -104,9 +105,10 @@ public final class PaVerifyPaymentNoticeXml {
                         }
                         rootSeen = true;
                     } else if (parentDepth == 1) {
-                        if (!SOAP_NS.equals(namespace) || !"Body".equals(localName)) {
+                        if (bodySeen || !SOAP_NS.equals(namespace) || !"Body".equals(localName)) {
                             throw invalidResponse();
                         }
+                        bodySeen = true;
                     } else if (parentDepth == 2) {
                         if (!PA_NS.equals(namespace) || !"paVerifyPaymentNoticeRes".equals(localName)) {
                             throw invalidResponse();
@@ -164,7 +166,7 @@ public final class PaVerifyPaymentNoticeXml {
                 }
             }
 
-            if (!rootSeen || !responseSeen || !elements.isEmpty() || !outcomeSeen
+            if (!rootSeen || !bodySeen || !responseSeen || !elements.isEmpty() || !outcomeSeen
                     || outcome == null || (!"OK".equals(outcome) && !"KO".equals(outcome))) {
                 throw invalidResponse();
             }

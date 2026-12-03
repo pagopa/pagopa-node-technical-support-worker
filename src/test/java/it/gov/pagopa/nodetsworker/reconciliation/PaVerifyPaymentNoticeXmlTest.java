@@ -88,6 +88,17 @@ class PaVerifyPaymentNoticeXmlTest {
     }
 
     @Test
+    void rejectsMultipleSoapBodiesWhenFirstIsEmpty() {
+        String xml = """
+                <Envelope xmlns="%s"><Body/><Body>
+                  <paVerifyPaymentNoticeRes xmlns="%s"><outcome xmlns="">OK</outcome></paVerifyPaymentNoticeRes>
+                </Body></Envelope>
+                """.formatted(SOAP_NS, PA_NS);
+
+        assertInvalidResponse(xml);
+    }
+
+    @Test
     void parsesResponseUsingDifferentNamespacePrefixes() {
         String xml = """
                 <s:Envelope xmlns:s="%s">
