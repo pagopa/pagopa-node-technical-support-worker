@@ -4,16 +4,24 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import it.gov.pagopa.nodetsworker.reconciliation.PaymentNoticeStationResolver.ResolvedStation;
+import jakarta.ws.rs.client.Client;
+import jakarta.ws.rs.client.ClientBuilder;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
@@ -26,14 +34,48 @@ class PaVerifyPaymentNoticeHttpClientTest {
   private static final String SENTINEL_RESPONSE = "private-response-secret";
 
   @Test
-  void injectsDirectIpFromRequiredConfigurationKey() throws Exception {
-    org.eclipse.microprofile.config.inject.ConfigProperty directIpProperty =
+  void injectsConfigurationFromRequiredKeysAndDefaults() throws Exception {
+    var parameters =
         PaVerifyPaymentNoticeHttpClient.class
             .getConstructor(String.class, String.class, String.class, long.class, long.class)
-            .getParameters()[0]
-            .getAnnotation(org.eclipse.microprofile.config.inject.ConfigProperty.class);
+            .getParameters();
 
-    assertEquals("reconciliation.direct-connection-ip", directIpProperty.name());
+    assertConfigProperty(parameters[0], "reconciliation.direct-connection-ip", "");
+    assertConfigProperty(parameters[1], "reconciliation.forwarder.url", "");
+    assertConfigProperty(parameters[2], "reconciliation.forwarder.subscription-key", "");
+    assertConfigProperty(parameters[3], "reconciliation.http.connect-timeout-ms", "2000");
+    assertConfigProperty(parameters[4], "reconciliation.http.read-timeout-ms", "7000");
+  }
+
+  @Test
+  void passesConfiguredTimeoutDefaultsToTheHttpClientBuilder() throws Exception {
+    var parameters =
+        PaVerifyPaymentNoticeHttpClient.class
+            .getConstructor(String.class, String.class, String.class, long.class, long.class)
+            .getParameters();
+    long connectTimeout =
+        Long.parseLong(
+            parameters[3]
+                .getAnnotation(org.eclipse.microprofile.config.inject.ConfigProperty.class)
+                .defaultValue());
+    long readTimeout =
+        Long.parseLong(
+            parameters[4]
+                .getAnnotation(org.eclipse.microprofile.config.inject.ConfigProperty.class)
+                .defaultValue());
+    ClientBuilder builder = mock(ClientBuilder.class);
+    Client client = mock(Client.class);
+    when(builder.connectTimeout(anyLong(), any(TimeUnit.class))).thenReturn(builder);
+    when(builder.readTimeout(anyLong(), any(TimeUnit.class))).thenReturn(builder);
+    when(builder.build()).thenReturn(client);
+
+    assertEquals(
+        client,
+        PaVerifyPaymentNoticeHttpClient.createClient(builder, connectTimeout, readTimeout));
+
+    verify(builder).connectTimeout(2_000, TimeUnit.MILLISECONDS);
+    verify(builder).readTimeout(7_000, TimeUnit.MILLISECONDS);
+    verify(builder).build();
   }
 
   @Test
@@ -207,6 +249,14 @@ class PaVerifyPaymentNoticeHttpClientTest {
     assertEquals("https://station.example", hostUrl.get());
     assertEquals("8443", hostPort.get());
     assertEquals("/pof/verify", hostPath.get());
+  }
+
+  private static void assertConfigProperty(
+      java.lang.reflect.Parameter parameter, String expectedName, String expectedDefault) {
+    org.eclipse.microprofile.config.inject.ConfigProperty property =
+        parameter.getAnnotation(org.eclipse.microprofile.config.inject.ConfigProperty.class);
+    assertEquals(expectedName, property.name());
+    assertEquals(expectedDefault, property.defaultValue());
   }
 
   private static void assertConfigError(

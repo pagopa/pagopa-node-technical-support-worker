@@ -31,20 +31,20 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
               defaultValue = "")
           String directIp,
       @ConfigProperty(
-              name = "reconciliation.pa-verify-payment-notice.forwarder-url",
+              name = "reconciliation.forwarder.url",
               defaultValue = "")
           String forwarderBaseUrl,
       @ConfigProperty(
-              name = "reconciliation.pa-verify-payment-notice.forwarder-subscription-key",
+              name = "reconciliation.forwarder.subscription-key",
               defaultValue = "")
           String forwarderSubscriptionKey,
       @ConfigProperty(
-              name = "reconciliation.pa-verify-payment-notice.connect-timeout-ms",
-              defaultValue = "5000")
+              name = "reconciliation.http.connect-timeout-ms",
+              defaultValue = "2000")
           long connectTimeoutMillis,
       @ConfigProperty(
-              name = "reconciliation.pa-verify-payment-notice.read-timeout-ms",
-              defaultValue = "10000")
+              name = "reconciliation.http.read-timeout-ms",
+              defaultValue = "7000")
           long readTimeoutMillis) {
     if (connectTimeoutMillis <= 0 || readTimeoutMillis <= 0) {
       throw new IllegalArgumentException("HTTP client timeouts must be positive");
@@ -52,11 +52,15 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
     this.directIp = directIp;
     this.forwarderBaseUrl = forwarderBaseUrl;
     this.forwarderSubscriptionKey = forwarderSubscriptionKey;
-    this.client =
-        ClientBuilder.newBuilder()
-            .connectTimeout(connectTimeoutMillis, TimeUnit.MILLISECONDS)
-            .readTimeout(readTimeoutMillis, TimeUnit.MILLISECONDS)
-            .build();
+    this.client = createClient(ClientBuilder.newBuilder(), connectTimeoutMillis, readTimeoutMillis);
+  }
+
+  static Client createClient(
+      ClientBuilder builder, long connectTimeoutMillis, long readTimeoutMillis) {
+    return builder
+        .connectTimeout(connectTimeoutMillis, TimeUnit.MILLISECONDS)
+        .readTimeout(readTimeoutMillis, TimeUnit.MILLISECONDS)
+        .build();
   }
 
   public String post(ResolvedStation station, String xml) {
