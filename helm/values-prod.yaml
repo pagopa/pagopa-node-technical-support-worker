@@ -139,7 +139,7 @@ microservice-chart: &microservice-chart
     tenantId: "7788edaf-0346-4068-9d79-c868aed15b3d"
   tmpVolumeMount:
     create: true
-  critical: "false"
+  critical: false
 #  affinity:
 #    nodeAffinity:
 #      requiredDuringSchedulingIgnoredDuringExecution:

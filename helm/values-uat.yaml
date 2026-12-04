@@ -148,7 +148,7 @@ microservice-chart: &microservice-chart
 #                operator: In
 #                values:
 #                  - user
-  critical: "false"
+  critical: false
   canaryDelivery:
     deployment:
       image:
