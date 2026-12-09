@@ -1,5 +1,6 @@
 package it.gov.pagopa.nodetsworker.repository;
 
+import it.gov.pagopa.nodetsworker.datasource.DatasourceRegistry;
 import it.gov.pagopa.nodetsworker.exceptions.AppErrorCodeMessageEnum;
 import it.gov.pagopa.nodetsworker.exceptions.AppException;
 import it.gov.pagopa.nodetsworker.repository.models.PositionPaymentSSEntity;
@@ -13,6 +14,9 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Optional;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -52,7 +56,8 @@ class JdbcPositionPaymentSnapshotReaderTest {
         }
 
         Optional<PositionPaymentSSEntity> result =
-                new JdbcPositionPaymentSnapshotReader(dataSource).findByPaymentToken("token");
+                new JdbcPositionPaymentSnapshotReader(dataSource, DatasourceRegistry.OFFLINE_NDP001)
+                        .findByPaymentToken("token");
 
         assertTrue(result.isPresent());
         PositionPaymentSSEntity entity = result.orElseThrow();
@@ -79,19 +84,46 @@ class JdbcPositionPaymentSnapshotReaderTest {
         }
 
         assertEquals(Optional.empty(),
-                new JdbcPositionPaymentSnapshotReader(dataSource).findByPaymentToken("missing"));
+                new JdbcPositionPaymentSnapshotReader(dataSource, DatasourceRegistry.OFFLINE_NDP001)
+                        .findByPaymentToken("missing"));
     }
 
     @Test
     void findByPaymentToken_shouldSurfaceConnectionAcquisitionFailuresAsApplicationErrors() throws Exception {
         DataSource dataSource = mock(DataSource.class);
-        when(dataSource.getConnection()).thenThrow(new SQLException("connection unavailable"));
+        when(dataSource.getConnection())
+                .thenThrow(new SQLException("Acquisition timeout while waiting for new connection"));
 
-        AppException exception = assertThrows(AppException.class,
-                () -> new JdbcPositionPaymentSnapshotReader(dataSource).findByPaymentToken("token"));
+        Logger logger = Logger.getLogger(JdbcPositionPaymentSnapshotReader.class.getName());
+        LogRecord[] loggedRecords = new LogRecord[1];
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                loggedRecords[0] = record;
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        logger.addHandler(handler);
+        AppException exception;
+        try {
+            exception = assertThrows(AppException.class,
+                    () -> new JdbcPositionPaymentSnapshotReader(dataSource, DatasourceRegistry.OFFLINE_NDP001)
+                            .findByPaymentToken("token"));
+        } finally {
+            logger.removeHandler(handler);
+        }
 
         assertEquals(AppErrorCodeMessageEnum.ERROR, exception.getCodeMessage());
         assertInstanceOf(SQLException.class, exception.getCause());
+        assertNotNull(loggedRecords[0]);
+        assertEquals("Failed to read position payment snapshot from datasource '"
+                + DatasourceRegistry.OFFLINE_NDP001 + "'.", loggedRecords[0].getMessage());
+        assertSame(exception.getCause(), loggedRecords[0].getThrown());
     }
 
     @Test
@@ -99,7 +131,8 @@ class JdbcPositionPaymentSnapshotReaderTest {
         JdbcDataSource dataSource = dataSource("jdbc:h2:mem:reader-sql-error;DB_CLOSE_DELAY=-1");
 
         AppException exception = assertThrows(AppException.class,
-                () -> new JdbcPositionPaymentSnapshotReader(dataSource).findByPaymentToken("token"));
+                () -> new JdbcPositionPaymentSnapshotReader(dataSource, DatasourceRegistry.OFFLINE_NDP001)
+                        .findByPaymentToken("token"));
 
         assertEquals(AppErrorCodeMessageEnum.ERROR, exception.getCodeMessage());
         assertInstanceOf(SQLException.class, exception.getCause());

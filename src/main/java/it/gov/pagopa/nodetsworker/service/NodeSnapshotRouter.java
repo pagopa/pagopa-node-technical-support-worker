@@ -43,7 +43,7 @@ public class NodeSnapshotRouter {
         }
         String datasource = datasourceName(serviceIdentifier);
         javax.sql.DataSource dataSource = enabledDataSource(datasource);
-        return readers.computeIfAbsent(datasource, name -> new JdbcPositionPaymentSnapshotReader(dataSource));
+        return readers.computeIfAbsent(datasource, name -> new JdbcPositionPaymentSnapshotReader(dataSource, name));
     }
 
     public javax.sql.DataSource resolveDataSource(String serviceIdentifier) {

@@ -3,6 +3,7 @@ package it.gov.pagopa.nodetsworker.repository;
 import it.gov.pagopa.nodetsworker.exceptions.AppErrorCodeMessageEnum;
 import it.gov.pagopa.nodetsworker.exceptions.AppException;
 import it.gov.pagopa.nodetsworker.repository.models.PositionPaymentSSEntity;
+import org.jboss.logging.Logger;
 
 import javax.sql.DataSource;
 import java.sql.ResultSet;
@@ -11,6 +12,8 @@ import java.sql.Timestamp;
 import java.util.Optional;
 
 public class JdbcPositionPaymentSnapshotReader implements PositionPaymentSnapshotReader {
+
+    private static final Logger LOG = Logger.getLogger(JdbcPositionPaymentSnapshotReader.class);
 
     private static final String FIND_BY_PAYMENT_TOKEN = """
             SELECT ID, PA_FISCAL_CODE, NOTICE_ID, CREDITOR_REFERENCE_ID, PAYMENT_TOKEN, STATUS,
@@ -22,9 +25,11 @@ public class JdbcPositionPaymentSnapshotReader implements PositionPaymentSnapsho
             """;
 
     private final DataSource dataSource;
+    private final String datasourceName;
 
-    public JdbcPositionPaymentSnapshotReader(DataSource dataSource) {
+    public JdbcPositionPaymentSnapshotReader(DataSource dataSource, String datasourceName) {
         this.dataSource = dataSource;
+        this.datasourceName = datasourceName;
     }
 
     @Override
@@ -39,6 +44,8 @@ public class JdbcPositionPaymentSnapshotReader implements PositionPaymentSnapsho
                 return Optional.of(map(resultSet));
             }
         } catch (SQLException exception) {
+            LOG.error("Failed to read position payment snapshot from datasource '" + datasourceName + "'.",
+                    exception);
             throw new AppException(exception, AppErrorCodeMessageEnum.ERROR);
         }
     }
