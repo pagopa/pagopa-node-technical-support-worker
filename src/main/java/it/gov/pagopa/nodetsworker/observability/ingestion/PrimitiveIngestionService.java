@@ -32,10 +32,10 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * and its request attributes are kept in {@code primitive_warning} for the detail list.
  *
  * <p>All writes run in the caller's transaction on the {@code observability} persistence unit and are
- * published as one aggregate-only outbox row, sequenced after commit. Concurrent legs are serialized by
- * row locks: the {@code primitive_call} row of the pair and the counter rows (locked in key order). Two
- * first inserts of the same pair or counter collide on its unique key and the loser is retried by
- * {@link TransactionRetry}.
+ * published as one aggregate-only outbox row, sequenced after commit. Existing {@code primitive_call}
+ * rows are serialized by row locks; PostgreSQL creates missing call rows with {@code ON CONFLICT DO
+ * NOTHING} and applies counter deltas with atomic upserts, so concurrent first observations do not use
+ * unique-key errors as a synchronization mechanism.
  */
 @ApplicationScoped
 public class PrimitiveIngestionService {
@@ -55,6 +55,9 @@ public class PrimitiveIngestionService {
   @ConfigProperty(name = "observability.primitives.pending-ttl-seconds", defaultValue = "300")
   long pendingTtlSeconds;
 
+  @ConfigProperty(name = "quarkus.datasource.observability.db-kind", defaultValue = "postgresql")
+  String observabilityDbKind;
+
   /** Dimension combination plus minute, the key of one counter row. */
   private record Key(Instant bucket, String service, String primitive, String direction, String psp,
       String canale, String stazione) {
@@ -70,14 +73,11 @@ public class PrimitiveIngestionService {
    * (no change, nothing published).
    */
   public boolean apply(Admitted admitted, ReMessage msg, Instant at, Instant now) {
-    PrimitiveCallEntity call = find(admitted.sessionId(), admitted.tipoEvento());
+    PrimitiveCallEntity call = findOrCreate(admitted, msg, now);
     Map<Key, long[]> deltas = new TreeMap<>(KEY_ORDER);
     if (admitted.kind() == Kind.REQUEST) {
-      if (call != null && call.getRequestAt() != null) {
+      if (call.getRequestAt() != null) {
         return false;
-      }
-      if (call == null) {
-        call = newCall(admitted, msg, now);
       }
       call.setRequestAt(at);
       call.setServiceIdentifier(dimension(msg.getServiceIdentifier()));
@@ -91,11 +91,8 @@ public class PrimitiveIngestionService {
         settle(call, deltas);
       }
     } else {
-      if (call != null && call.getResponseAt() != null) {
+      if (call.getResponseAt() != null) {
         return false;
-      }
-      if (call == null) {
-        call = newCall(admitted, msg, now);
       }
       call.setResponseAt(at);
       if (call.getRequestAt() != null) {
@@ -177,6 +174,42 @@ public class PrimitiveIngestionService {
     return call;
   }
 
+  private PrimitiveCallEntity findOrCreate(Admitted admitted, ReMessage msg, Instant now) {
+    PrimitiveCallEntity call = find(admitted.sessionId(), admitted.tipoEvento());
+    if (call != null) {
+      return call;
+    }
+    if (!isPostgres()) {
+      return newCall(admitted, msg, now);
+    }
+
+    em.createNativeQuery("""
+        INSERT INTO observability.primitive_call
+            (session_id, tipo_evento, service_identifier, direction, psp, canale, stazione,
+             pa_fiscal_code, warned, created_at)
+        VALUES
+            (:sessionId, :tipoEvento, :serviceIdentifier, :direction, :psp, :canale, :stazione,
+             :paFiscalCode, false, :createdAt)
+        ON CONFLICT ON CONSTRAINT uk_primitive_call DO NOTHING
+        """)
+        .setParameter("sessionId", admitted.sessionId())
+        .setParameter("tipoEvento", admitted.tipoEvento())
+        .setParameter("serviceIdentifier", dimension(msg.getServiceIdentifier()))
+        .setParameter("direction", directionOf(msg))
+        .setParameter("psp", dimension(msg.getPsp()))
+        .setParameter("canale", dimension(msg.getCanale()))
+        .setParameter("stazione", dimension(msg.getStazione()))
+        .setParameter("paFiscalCode", dimension(msg.getIdDominio()))
+        .setParameter("createdAt", now)
+        .executeUpdate();
+
+    call = find(admitted.sessionId(), admitted.tipoEvento());
+    if (call == null) {
+      throw new IllegalStateException("Primitive call was not available after insert-or-conflict");
+    }
+    return call;
+  }
+
   private PrimitiveCallEntity find(String sessionId, String tipoEvento) {
     List<PrimitiveCallEntity> rows = em.createQuery(
             "SELECT c FROM PrimitiveCallEntity c WHERE c.sessionId = :s AND c.tipoEvento = :t",
@@ -198,10 +231,7 @@ public class PrimitiveIngestionService {
     sum[2] += warnings;
   }
 
-  /**
-   * Add the deltas to the counter rows, each read under a row lock so concurrent legs never lose an
-   * increment, and publish them as one outbox row.
-   */
+  /** Apply each counter delta under a row lock or atomic upsert, then publish one outbox row. */
   private void flush(Map<Key, long[]> deltas, Instant now) {
     List<PrimitiveBucket> changes = new ArrayList<>();
     for (Map.Entry<Key, long[]> e : deltas.entrySet()) {
@@ -210,27 +240,65 @@ public class PrimitiveIngestionService {
       if (d[0] == 0 && d[1] == 0 && d[2] == 0) {
         continue;
       }
-      List<PrimitiveCountEntity> rows = em.createQuery(
-              "SELECT c FROM PrimitiveCountEntity c WHERE c.bucketStart = :b AND c.serviceIdentifier = :s"
-                  + " AND c.primitive = :r AND c.direction = :d AND c.psp = :p AND c.canale = :c AND c.stazione = :z", PrimitiveCountEntity.class)
-          .setParameter("b", k.bucket()).setParameter("s", k.service()).setParameter("r", k.primitive()).setParameter("d", k.direction()).setParameter("p", k.psp())
-          .setParameter("c", k.canale()).setParameter("z", k.stazione())
-          .setLockMode(LockModeType.PESSIMISTIC_WRITE)
-          .getResultList();
-      PrimitiveCountEntity row = rows.isEmpty()
-          ? PrimitiveCountEntity.builder().bucketStart(k.bucket()).serviceIdentifier(k.service())
-              .primitive(k.primitive()).direction(k.direction()).psp(k.psp()).canale(k.canale()).stazione(k.stazione()).build()
-          : rows.get(0);
-      row.setRequests(row.getRequests() + d[0]);
-      row.setResponses(row.getResponses() + d[1]);
-      row.setWarnings(row.getWarnings() + d[2]);
-      if (rows.isEmpty()) {
-        em.persist(row);
+      if (isPostgres()) {
+        upsertCounter(k, d);
+      } else {
+        List<PrimitiveCountEntity> rows = em.createQuery(
+                "SELECT c FROM PrimitiveCountEntity c WHERE c.bucketStart = :b AND c.serviceIdentifier = :s"
+                    + " AND c.primitive = :r AND c.direction = :d AND c.psp = :p AND c.canale = :c AND c.stazione = :z",
+                PrimitiveCountEntity.class)
+            .setParameter("b", k.bucket()).setParameter("s", k.service()).setParameter("r", k.primitive())
+            .setParameter("d", k.direction()).setParameter("p", k.psp()).setParameter("c", k.canale())
+            .setParameter("z", k.stazione())
+            .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+            .getResultList();
+        PrimitiveCountEntity row = rows.isEmpty()
+            ? PrimitiveCountEntity.builder().bucketStart(k.bucket()).serviceIdentifier(k.service())
+                .primitive(k.primitive()).direction(k.direction()).psp(k.psp()).canale(k.canale())
+                .stazione(k.stazione()).build()
+            : rows.get(0);
+        row.setRequests(row.getRequests() + d[0]);
+        row.setResponses(row.getResponses() + d[1]);
+        row.setWarnings(row.getWarnings() + d[2]);
+        if (rows.isEmpty()) {
+          em.persist(row);
+        }
       }
       changes.add(new PrimitiveBucket(k.bucket(), nullable(k.service()), k.primitive(), nullable(k.psp()),
           nullable(k.canale()), nullable(k.stazione()), d[0], d[1], d[2], PrimitiveDirection.parse(k.direction())));
     }
     writer.recordPrimitiveChanges(changes, now);
+  }
+
+  private void upsertCounter(Key key, long[] delta) {
+    em.createNativeQuery("""
+        INSERT INTO observability.primitive_count AS current
+            (bucket_start, service_identifier, primitive, direction, psp, canale, stazione,
+             requests, responses, warnings)
+        VALUES
+            (:bucketStart, :serviceIdentifier, :primitive, :direction, :psp, :canale, :stazione,
+             :requests, :responses, :warnings)
+        ON CONFLICT ON CONSTRAINT uk_primitive_count
+        DO UPDATE SET
+            requests = current.requests + EXCLUDED.requests,
+            responses = current.responses + EXCLUDED.responses,
+            warnings = current.warnings + EXCLUDED.warnings
+        """)
+        .setParameter("bucketStart", key.bucket())
+        .setParameter("serviceIdentifier", key.service())
+        .setParameter("primitive", key.primitive())
+        .setParameter("direction", key.direction())
+        .setParameter("psp", key.psp())
+        .setParameter("canale", key.canale())
+        .setParameter("stazione", key.stazione())
+        .setParameter("requests", delta[0])
+        .setParameter("responses", delta[1])
+        .setParameter("warnings", delta[2])
+        .executeUpdate();
+  }
+
+  private boolean isPostgres() {
+    return "postgresql".equalsIgnoreCase(observabilityDbKind);
   }
 
   /** Direction from the RE parties of the event; a request, which is authoritative, replaces one set by a response. */
