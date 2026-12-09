@@ -14,9 +14,8 @@ import org.jboss.logging.Logger;
 
 /**
  * Runs a projection write in its own transaction and retries it when it loses a race to a concurrent
- * writer: a unique-key violation (two first observations of the same payment, inbox entry, primitive
- * call or counter), a deadlock or a serialization/lock-timeout failure. The retry re-reads the committed
- * state, so a redelivery becomes a no-op and a creation becomes an update.
+ * writer: a unique-key violation, a deadlock or a serialization/lock-timeout failure. The retry
+ * re-reads the committed state, so a redelivery becomes a no-op and a creation becomes an update.
  *
  * <p>Inside an existing transaction the work runs inline: the caller owns its outcome.
  */
