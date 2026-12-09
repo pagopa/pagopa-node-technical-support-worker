@@ -86,7 +86,7 @@ microservice-chart: &microservice-chart
     OFFLINE_NDP001_DATASOURCE_URL: "jdbc:postgresql://nodo-db.u.internal.postgresql.pagopa.it:5432/nodo?sslmode=require&prepareThreshold=0&currentSchema=offline"
     OFFLINE_NDP001_DATASOURCE_USERNAME: "offline"
     OFFLINE_NDP001_DATASOURCE_SCHEMA: "offline"
-    OFFLINE_NDP001_DATASOURCE_ENABLED: "false"
+    OFFLINE_NDP001_DATASOURCE_ENABLED: "true"
     LOG_LEVEL: "INFO"
     NDP001_IDENTIFIER: "NDP001UAT"
     NDP004_IDENTIFIER: "NDP004UAT"
