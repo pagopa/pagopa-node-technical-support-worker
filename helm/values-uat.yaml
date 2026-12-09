@@ -79,7 +79,7 @@ microservice-chart: &microservice-chart
     COSMOS_NEG_BIZ_ENDPOINT: "https://pagopa-u-weu-bizevents-neg-ds-cosmos-account.documents.azure.com:443/"
     COSMOS_VERIFYKO_ENDPOINT: "https://pagopa-u-weu-nodo-verifyko-cosmos-account.documents.azure.com:443/"
     COSMOS_PREFERRED_REGION: "West Europe"
-    OFFLINE_NDP004_DATASOURCE_URL: "jdbc:postgresql://db-postgres-ndp.u.db-nodo-pagamenti.com:6432/ndpspca_ro"
+    OFFLINE_NDP004_DATASOURCE_URL: "jdbc:postgresql://db-postgres-ndp.u.db-nodo-pagamenti.com:6432/ndpspca_ro?prepareThreshold=0&currentSchema=NODO_OFFLINE"
     OFFLINE_NDP004_DATASOURCE_USERNAME: "biz_pagopa_sv"
     OFFLINE_NDP004_DATASOURCE_SCHEMA: "nodo_offline"
     OFFLINE_NDP004_DATASOURCE_ENABLED: "true"

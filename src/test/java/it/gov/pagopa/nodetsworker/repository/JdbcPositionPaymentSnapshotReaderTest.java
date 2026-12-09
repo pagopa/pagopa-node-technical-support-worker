@@ -9,10 +9,14 @@ import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
@@ -136,6 +140,62 @@ class JdbcPositionPaymentSnapshotReaderTest {
 
         assertEquals(AppErrorCodeMessageEnum.ERROR, exception.getCodeMessage());
         assertInstanceOf(SQLException.class, exception.getCause());
+    }
+
+    @Test
+    void findByPaymentToken_shouldLogEffectiveConnectionSchemaWhenQueryFails() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        PreparedStatement queryStatement = mock(PreparedStatement.class);
+        PreparedStatement diagnosticStatement = mock(PreparedStatement.class);
+        ResultSet diagnosticResult = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(anyString())).thenReturn(queryStatement, diagnosticStatement);
+        when(queryStatement.executeQuery()).thenThrow(new SQLException("relation does not exist"));
+        when(diagnosticStatement.executeQuery()).thenReturn(diagnosticResult);
+        when(diagnosticResult.next()).thenReturn(true);
+        when(diagnosticResult.getString(1)).thenReturn("ndpspca");
+        when(diagnosticResult.getString(2)).thenReturn("nodo_online");
+        when(diagnosticResult.getString(3)).thenReturn("{sys,pg_catalog,nodo_online}");
+        when(diagnosticResult.getString(4)).thenReturn("nodo_offline.v_position_payment_status_snapshot");
+        when(diagnosticResult.getString(5)).thenReturn(null);
+
+        Logger logger = Logger.getLogger(JdbcPositionPaymentSnapshotReader.class.getName());
+        List<LogRecord> loggedRecords = new ArrayList<>();
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                loggedRecords.add(record);
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        logger.addHandler(handler);
+        try {
+            assertThrows(AppException.class,
+                    () -> new JdbcPositionPaymentSnapshotReader(
+                            dataSource, DatasourceRegistry.OFFLINE_NDP004, "nodo_offline")
+                            .findByPaymentToken("sensitive-token"));
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        assertTrue(loggedRecords.stream().anyMatch(record ->
+                record.getMessage().contains("configuredSchema='nodo_offline'")
+                        && record.getMessage().contains("database='ndpspca'")
+                        && record.getMessage().contains("currentSchema='nodo_online'")
+                        && record.getMessage().contains("currentSchemas='{sys,pg_catalog,nodo_online}'")
+                        && record.getMessage().contains(
+                                "qualifiedView='nodo_offline.v_position_payment_status_snapshot'")
+                        && record.getMessage().contains("unqualifiedView='null'")));
+        verify(connection).setSchema("nodo_offline");
+        verify(diagnosticStatement).setString(1, "\"nodo_offline\".v_position_payment_status_snapshot");
+        verify(diagnosticStatement).setString(2, "v_position_payment_status_snapshot");
+        verify(diagnosticStatement, never()).setString(anyInt(), eq("sensitive-token"));
     }
 
     private JdbcDataSource dataSource(String url) {
