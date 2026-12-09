@@ -24,6 +24,7 @@ import it.gov.pagopa.nodetsworker.observability.repository.models.RecipientEntit
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -53,6 +54,9 @@ public class ProjectionRepository {
 
   @Inject
   IngestionProjectionWriter writer;
+
+  @Inject
+  OutboxSequencer sequencer;
 
   /** Payment natural key, used to reload only the payments touched by an outbox batch. */
   public record PaymentKey(String paFiscalCode, String noticeNumber) {
@@ -322,8 +326,13 @@ public class ProjectionRepository {
     return meta;
   }
 
+  /**
+   * Current aggregate revision. Committed outbox rows are sequenced first, so the revision covers every
+   * change committed before the call (and the SSE replay starts right after it).
+   */
   @Transactional
   public long aggregateRevision() {
+    sequencer.sequencePending();
     return meta().getAggregateRevision();
   }
 
@@ -483,10 +492,16 @@ public class ProjectionRepository {
 
   // --- outbox (consumed by the SSE publisher) -------------------------------
 
+  /**
+   * The oldest unpublished outbox rows, in sequence order. Rows committed so far are sequenced first,
+   * so the result is a prefix of the commit order and a later commit can never take a lower sequence.
+   */
   @Transactional
   public List<OutboxEntity> unpublishedOutbox(int limit) {
+    sequencer.sequencePending();
     return em.createQuery(
-            "SELECT o FROM OutboxEntity o WHERE o.published = false ORDER BY o.sequenceNo", OutboxEntity.class)
+            "SELECT o FROM OutboxEntity o WHERE o.published = false AND o.sequenceNo IS NOT NULL"
+                + " ORDER BY o.sequenceNo", OutboxEntity.class)
         .setMaxResults(limit)
         .getResultList();
   }
@@ -509,16 +524,58 @@ public class ProjectionRepository {
    * cap parent/recipient availability at the last retained attempt's expiry. Recipient-only rows use
    * their independent deadline. Each changed payment gets one revision and one outbox removal delta.
    * Returns the number of attempts removed; technical rows are also swept without deleting pending outbox rows.
+   *
+   * <p>The candidate payments are locked in id order, one page at a time, and re-evaluated under the
+   * lock: a concurrent writer of the same payment is serialized, writers of other payments are not blocked.
    */
   @Transactional
   public int sweepExpired(Instant now, Instant outboxCutoff) {
-    writer.lockProjectionMeta();
+    List<Long> candidates = retentionCandidates(now);
+    int removed = 0;
+    for (int start = 0; start < candidates.size(); start += pageSize) {
+      removed += sweepPayments(candidates.subList(start, Math.min(candidates.size(), start + pageSize)), now);
+    }
+    em.createQuery("DELETE FROM InboxEntity i WHERE i.expiresAt <= :now")
+        .setParameter("now", now).executeUpdate();
+    em.createQuery("DELETE FROM IngestionAnomalyEntity a WHERE a.recordedAt <= :cutoff")
+        .setParameter("cutoff", outboxCutoff).executeUpdate();
+    em.createQuery("DELETE FROM PrimitiveCountEntity c WHERE c.bucketStart <= :cutoff")
+        .setParameter("cutoff", outboxCutoff).executeUpdate();
+    em.createQuery("DELETE FROM PrimitiveWarningEntity w WHERE w.calledAt <= :cutoff")
+        .setParameter("cutoff", outboxCutoff).executeUpdate();
+    em.createQuery("DELETE FROM OutboxEntity o WHERE o.published = true AND o.createdAt <= :cutoff")
+        .setParameter("cutoff", outboxCutoff).executeUpdate();
+    return removed;
+  }
+
+  /** Ids, in ascending order, of the payments that may have retention work. */
+  private List<Long> retentionCandidates(Instant now) {
+    java.util.TreeSet<Long> ids = new java.util.TreeSet<>();
+    ids.addAll(em.createQuery(
+            "SELECT DISTINCT a.payment.id FROM AttemptEntity a WHERE a.expiresAt <= :now", Long.class)
+        .setParameter("now", now).getResultList());
+    ids.addAll(em.createQuery(
+            "SELECT DISTINCT r.payment.id FROM RecipientEntity r WHERE r.expiresAt <= :now", Long.class)
+        .setParameter("now", now).getResultList());
+    ids.addAll(em.createQuery(
+            "SELECT p.id FROM PaymentEntity p WHERE p.attempts IS EMPTY AND p.recipients IS EMPTY", Long.class)
+        .getResultList());
+    return new ArrayList<>(ids);
+  }
+
+  /** Apply retention to one page of candidate payments, locked in id order and re-evaluated under lock. */
+  private int sweepPayments(List<Long> ids, Instant now) {
+    em.createQuery("SELECT p FROM PaymentEntity p WHERE p.id IN :ids ORDER BY p.id", PaymentEntity.class)
+        .setParameter("ids", ids)
+        .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+        .getResultList();
     Map<Long, PaymentEntity> changed = new LinkedHashMap<>();
     Map<Long, List<String>> removedAttempts = new LinkedHashMap<>();
     Map<Long, List<String>> removedRecipients = new LinkedHashMap<>();
     List<AttemptEntity> expired = em.createQuery(
-            "SELECT a FROM AttemptEntity a WHERE a.expiresAt <= :now", AttemptEntity.class)
+            "SELECT a FROM AttemptEntity a WHERE a.expiresAt <= :now AND a.payment.id IN :ids", AttemptEntity.class)
         .setParameter("now", now)
+        .setParameter("ids", ids)
         .getResultList();
     for (AttemptEntity a : expired) {
       PaymentEntity payment = a.getPayment();
@@ -541,8 +598,10 @@ public class ProjectionRepository {
     }
     // Recipients expire independently of attempts (their own 60-day retention anchor).
     List<RecipientEntity> expiredRecipients = em.createQuery(
-            "SELECT r FROM RecipientEntity r WHERE r.expiresAt <= :now", RecipientEntity.class)
+            "SELECT r FROM RecipientEntity r WHERE r.expiresAt <= :now AND r.payment.id IN :ids",
+            RecipientEntity.class)
         .setParameter("now", now)
+        .setParameter("ids", ids)
         .getResultList();
     for (RecipientEntity r : expiredRecipients) {
       PaymentEntity payment = r.getPayment();
@@ -553,8 +612,9 @@ public class ProjectionRepository {
     }
     // Payments with no attempt and no recipient left: drop the residual logical timeline and payment.
     List<PaymentEntity> empty = em.createQuery(
-            "SELECT p FROM PaymentEntity p WHERE p.attempts IS EMPTY AND p.recipients IS EMPTY",
+            "SELECT p FROM PaymentEntity p WHERE p.id IN :ids AND p.attempts IS EMPTY AND p.recipients IS EMPTY",
             PaymentEntity.class)
+        .setParameter("ids", ids)
         .getResultList();
     for (PaymentEntity p : empty) {
       changed.put(p.getId(), p);
@@ -567,16 +627,6 @@ public class ProjectionRepository {
         em.remove(p);
       }
     }
-    em.createQuery("DELETE FROM InboxEntity i WHERE i.expiresAt <= :now")
-        .setParameter("now", now).executeUpdate();
-    em.createQuery("DELETE FROM IngestionAnomalyEntity a WHERE a.recordedAt <= :cutoff")
-        .setParameter("cutoff", outboxCutoff).executeUpdate();
-    em.createQuery("DELETE FROM PrimitiveCountEntity c WHERE c.bucketStart <= :cutoff")
-        .setParameter("cutoff", outboxCutoff).executeUpdate();
-    em.createQuery("DELETE FROM PrimitiveWarningEntity w WHERE w.calledAt <= :cutoff")
-        .setParameter("cutoff", outboxCutoff).executeUpdate();
-    em.createQuery("DELETE FROM OutboxEntity o WHERE o.published = true AND o.createdAt <= :cutoff")
-        .setParameter("cutoff", outboxCutoff).executeUpdate();
     return expired.size();
   }
 }

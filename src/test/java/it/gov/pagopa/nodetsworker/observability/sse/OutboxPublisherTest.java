@@ -97,7 +97,7 @@ class OutboxPublisherTest {
     when(publisher.hub.lastSnapshot()).thenReturn(before);
     when(publisher.repository.unpublishedOutbox(7)).thenReturn(List.of(
         paymentRow(1, 10, "B"), paymentRow(2, 11, "C"), paymentRow(3, 12, "B"), paymentRow(4, 13, "D"),
-        OutboxEntity.builder().id(5L).sequenceNo(14).aggregateRevision(14).primitiveChanges("[]")
+        OutboxEntity.builder().id(5L).sequenceNo(14L).aggregateRevision(14L).primitiveChanges("[]")
             .createdAt(Instant.now()).build()));
     DomainPayment b2 = payment("B", 2, "raw-token");
     DomainPayment d = payment("D", 1, "raw-token");
@@ -130,7 +130,7 @@ class OutboxPublisherTest {
     int total = batch * 2 + 7;
     long base = 9_000_000L;
     for (int i = 0; i < total; i++) {
-      em.persist(OutboxEntity.builder().sequenceNo(base + i).aggregateRevision(1).paFiscalCode(pa)
+      em.persist(OutboxEntity.builder().sequenceNo(base + i).aggregateRevision(1L).paFiscalCode(pa)
           .noticeNumber(String.format("%018d", i)).paymentChanges("{}").createdAt(Instant.now()).build());
     }
     em.flush();
@@ -171,7 +171,7 @@ class OutboxPublisherTest {
     publisher.objectMapper = new ObjectMapper();
     when(publisher.repository.loadVisible(null)).thenReturn(List.of());
     when(publisher.repository.unpublishedOutbox(anyInt())).thenReturn(List.of(
-        OutboxEntity.builder().id(1L).sequenceNo(10).aggregateRevision(7).paymentRevision(5L)
+        OutboxEntity.builder().id(1L).sequenceNo(10L).aggregateRevision(7L).paymentRevision(5L)
             .paFiscalCode("90000000009").noticeNumber("990000000000000001")
             .paymentChanges("{\"recipientChanges\":[],\"removedRecipientIds\":[\"recipient-1\"],\"deleted\":false}")
             .createdAt(Instant.now()).build()));

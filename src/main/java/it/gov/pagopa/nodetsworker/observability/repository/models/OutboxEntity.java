@@ -34,12 +34,16 @@ public class OutboxEntity {
   @GeneratedValue(strategy = GenerationType.IDENTITY)
   private Long id;
 
-  /** Monotonic publication order; also the basis of resumable SSE cursors. */
-  @Column(name = "sequence_no", nullable = false, unique = true)
-  private long sequenceNo;
+  /**
+   * Monotonic publication order; also the basis of resumable SSE cursors. {@code null} until the
+   * {@code OutboxSequencer} assigns it after commit, in commit order.
+   */
+  @Column(name = "sequence_no", unique = true)
+  private Long sequenceNo;
 
-  @Column(name = "aggregate_revision", nullable = false)
-  private long aggregateRevision;
+  /** Aggregate revision of this change; assigned together with {@link #sequenceNo}. */
+  @Column(name = "aggregate_revision")
+  private Long aggregateRevision;
 
   @Column(name = "pa_fiscal_code", length = 11)
   private String paFiscalCode;

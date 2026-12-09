@@ -12,13 +12,15 @@ import it.gov.pagopa.nodetsworker.observability.repository.models.PrimitiveWarni
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
@@ -30,7 +32,10 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * and its request attributes are kept in {@code primitive_warning} for the detail list.
  *
  * <p>All writes run in the caller's transaction on the {@code observability} persistence unit and are
- * published as one aggregate-only outbox row, serialized by the projection metadata lock.
+ * published as one aggregate-only outbox row, sequenced after commit. Concurrent legs are serialized by
+ * row locks: the {@code primitive_call} row of the pair and the counter rows (locked in key order). Two
+ * first inserts of the same pair or counter collide on its unique key and the loser is retried by
+ * {@link TransactionRetry}.
  */
 @ApplicationScoped
 public class PrimitiveIngestionService {
@@ -55,13 +60,18 @@ public class PrimitiveIngestionService {
       String canale, String stazione) {
   }
 
+  /** Deterministic counter lock order, so two legs touching the same counters cannot deadlock. */
+  private static final Comparator<Key> KEY_ORDER = Comparator.comparing(Key::bucket)
+      .thenComparing(Key::service).thenComparing(Key::primitive).thenComparing(Key::direction)
+      .thenComparing(Key::psp).thenComparing(Key::canale).thenComparing(Key::stazione);
+
   /**
    * Apply one admitted REQ/RESP at event time {@code at}. Returns {@code false} for a duplicate leg
    * (no change, nothing published).
    */
   public boolean apply(Admitted admitted, ReMessage msg, Instant at, Instant now) {
     PrimitiveCallEntity call = find(admitted.sessionId(), admitted.tipoEvento());
-    Map<Key, long[]> deltas = new LinkedHashMap<>();
+    Map<Key, long[]> deltas = new TreeMap<>(KEY_ORDER);
     if (admitted.kind() == Kind.REQUEST) {
       if (call != null && call.getRequestAt() != null) {
         return false;
@@ -105,15 +115,16 @@ public class PrimitiveIngestionService {
    */
   @Transactional
   public int sweep(Instant now) {
-    writer.lockProjectionMeta();
     Instant cutoff = now.minusSeconds(responseBudgetSeconds);
     List<PrimitiveCallEntity> overdue = em.createQuery(
             "SELECT c FROM PrimitiveCallEntity c WHERE c.warned = false AND c.requestAt IS NOT NULL"
-                + " AND c.responseAt IS NULL AND c.requestAt <= :cutoff AND c.createdAt <= :cutoff",
+                + " AND c.responseAt IS NULL AND c.requestAt <= :cutoff AND c.createdAt <= :cutoff"
+                + " ORDER BY c.id",
             PrimitiveCallEntity.class)
         .setParameter("cutoff", cutoff)
+        .setLockMode(LockModeType.PESSIMISTIC_WRITE)
         .getResultList();
-    Map<Key, long[]> deltas = new LinkedHashMap<>();
+    Map<Key, long[]> deltas = new TreeMap<>(KEY_ORDER);
     for (PrimitiveCallEntity call : overdue) {
       call.setWarned(true);
       recordWarning(call);
@@ -172,6 +183,7 @@ public class PrimitiveIngestionService {
             PrimitiveCallEntity.class)
         .setParameter("s", sessionId)
         .setParameter("t", tipoEvento)
+        .setLockMode(LockModeType.PESSIMISTIC_WRITE)
         .getResultList();
     return rows.isEmpty() ? null : rows.get(0);
   }
@@ -186,7 +198,10 @@ public class PrimitiveIngestionService {
     sum[2] += warnings;
   }
 
-  /** Add the deltas to the counter rows and publish them as one outbox row. */
+  /**
+   * Add the deltas to the counter rows, each read under a row lock so concurrent legs never lose an
+   * increment, and publish them as one outbox row.
+   */
   private void flush(Map<Key, long[]> deltas, Instant now) {
     List<PrimitiveBucket> changes = new ArrayList<>();
     for (Map.Entry<Key, long[]> e : deltas.entrySet()) {
@@ -200,6 +215,7 @@ public class PrimitiveIngestionService {
                   + " AND c.primitive = :r AND c.direction = :d AND c.psp = :p AND c.canale = :c AND c.stazione = :z", PrimitiveCountEntity.class)
           .setParameter("b", k.bucket()).setParameter("s", k.service()).setParameter("r", k.primitive()).setParameter("d", k.direction()).setParameter("p", k.psp())
           .setParameter("c", k.canale()).setParameter("z", k.stazione())
+          .setLockMode(LockModeType.PESSIMISTIC_WRITE)
           .getResultList();
       PrimitiveCountEntity row = rows.isEmpty()
           ? PrimitiveCountEntity.builder().bucketStart(k.bucket()).serviceIdentifier(k.service())

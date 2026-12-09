@@ -8,7 +8,6 @@ import it.gov.pagopa.nodetsworker.observability.repository.models.InboxEntity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
-import jakarta.transaction.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -20,7 +19,8 @@ import org.jboss.logging.Logger;
 
 /**
  * The business core of the RE consumer (spec §4.1–§4.3). Processes one Event Hubs message in a single
- * transaction on the {@code observability} persistence unit: deduplicate, admit, validate correlation
+ * transaction on the {@code observability} persistence unit, retried on a lost race with a concurrent
+ * writer (see {@link TransactionRetry}): deduplicate, admit, validate correlation
  * keys, resolve the event time, then delegate the FSM resolution and projection/outbox write to
  * {@link IngestionProjectionWriter}. Transport and checkpointing live in {@link ReEventHubConsumer};
  * this service is pure enough to be driven directly from tests without Event Hubs.
@@ -31,6 +31,8 @@ public class ReIngestionService {
   private static final Logger LOG = Logger.getLogger(ReIngestionService.class);
   private static final Pattern PA_FISCAL_CODE = Pattern.compile("\\d{11}");
   private static final Pattern NOTICE_NUMBER = Pattern.compile("\\d{18}");
+  /** Transient outcome of an inbox entry claimed by a transaction still in progress. */
+  private static final String CLAIMED = "PENDING";
 
   @Inject
   @PersistenceUnit("observability")
@@ -41,6 +43,9 @@ public class ReIngestionService {
 
   @Inject
   PrimitiveIngestionService primitives;
+
+  @Inject
+  TransactionRetry retry;
 
   @Inject
   it.gov.pagopa.nodetsworker.observability.service.ObservabilityConfig config;
@@ -58,8 +63,11 @@ public class ReIngestionService {
    * key) is a no-op. Returns {@link Outcome#DROPPED} for non-admitted messages, which are not even
    * recorded in the inbox (§4.1).
    */
-  @Transactional
   public Outcome ingest(ReMessage msg) {
+    return retry.call(() -> ingestInTransaction(msg));
+  }
+
+  private Outcome ingestInTransaction(ReMessage msg) {
     // 1. Admission filter — non-admitted messages leave no trace.
     Admitted admitted = AdmissionFilter.admit(msg);
     if (admitted == null) {
@@ -74,14 +82,11 @@ public class ReIngestionService {
       LOG.warn("Admitted RE message without any dedup key; dropping");
       return Outcome.DROPPED;
     }
-    // Serialize before the inbox read. A concurrent redelivery that waited on the metadata lock
-    // must observe the first transaction's inbox row before it applies or records the event.
-    writer.lockProjectionMeta();
-    if (em.find(InboxEntity.class, dedupKey) != null) {
+    Instant now = EventTime.nowUtc();
+    InboxEntity inbox = claim(dedupKey, msg, now);
+    if (inbox == null) {
       return Outcome.NOOP;
     }
-
-    Instant now = EventTime.nowUtc();
     Outcome outcome;
 
     // 3. Correlation keys: an uncorrelatable message updates nothing but is recorded as an anomaly.
@@ -110,16 +115,8 @@ public class ReIngestionService {
       outcome = result.anomaly() ? Outcome.ANOMALY : (result.changed() ? Outcome.APPLIED : Outcome.NOOP);
     }
 
-    // 8. Record the inbox entry (dedup + retention of the technical record).
-    em.persist(InboxEntity.builder()
-        .uniqueId(dedupKey)
-        .eventHub(msg.getEventHub())
-        .partitionId(msg.getPartitionId())
-        .sequenceNumber(msg.getSequenceNumber())
-        .outcome(outcome.name())
-        .processedAt(now)
-        .expiresAt(now.plus(config.retentionDays(), ChronoUnit.DAYS))
-        .build());
+    // 8. Record the final outcome on the claimed inbox entry.
+    inbox.setOutcome(outcome.name());
     return outcome;
   }
 
@@ -130,11 +127,11 @@ public class ReIngestionService {
       LOG.warn("Admitted RE interface message without any dedup key; dropping");
       return Outcome.DROPPED;
     }
-    writer.lockProjectionMeta();
-    if (em.find(InboxEntity.class, dedupKey) != null) {
+    Instant now = EventTime.nowUtc();
+    InboxEntity inbox = claim(dedupKey, msg, now);
+    if (inbox == null) {
       return Outcome.NOOP;
     }
-    Instant now = EventTime.nowUtc();
     EventTime.Resolved time = EventTime.resolve(msg.getDataOraEvento());
     Outcome outcome;
     if (time.instant() == null) {
@@ -143,16 +140,31 @@ public class ReIngestionService {
     } else {
       outcome = primitives.apply(primitive, msg, time.instant(), now) ? Outcome.APPLIED : Outcome.NOOP;
     }
-    em.persist(InboxEntity.builder()
+    inbox.setOutcome(outcome.name());
+    return outcome;
+  }
+
+  /**
+   * Claim the inbox entry before any projection write, or return {@code null} for a message already
+   * processed. The flushed insert makes a concurrent redelivery wait on the inbox key and then fail with a
+   * unique violation; {@link TransactionRetry} reruns it and it finds the committed entry (no-op).
+   */
+  private InboxEntity claim(String dedupKey, ReMessage msg, Instant now) {
+    if (em.find(InboxEntity.class, dedupKey) != null) {
+      return null;
+    }
+    InboxEntity inbox = InboxEntity.builder()
         .uniqueId(dedupKey)
         .eventHub(msg.getEventHub())
         .partitionId(msg.getPartitionId())
         .sequenceNumber(msg.getSequenceNumber())
-        .outcome(outcome.name())
+        .outcome(CLAIMED)
         .processedAt(now)
         .expiresAt(now.plus(config.retentionDays(), ChronoUnit.DAYS))
-        .build());
-    return outcome;
+        .build();
+    em.persist(inbox);
+    em.flush();
+    return inbox;
   }
 
   /** {@code uniqueId} when present, else the transport key {@code eventHub|partitionId|sequenceNumber}. */
