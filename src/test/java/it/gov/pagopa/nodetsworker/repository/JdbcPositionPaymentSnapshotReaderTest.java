@@ -80,6 +80,31 @@ class JdbcPositionPaymentSnapshotReaderTest {
     }
 
     @Test
+    void findByPaymentToken_shouldMapNumericForeignKeyAsLong() throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        PreparedStatement queryStatement = mock(PreparedStatement.class);
+        ResultSet resultSet = mock(ResultSet.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.prepareStatement(anyString())).thenReturn(queryStatement);
+        when(queryStatement.executeQuery()).thenReturn(resultSet);
+        when(resultSet.next()).thenReturn(true);
+        when(resultSet.getObject("FK_POSITION_PAYMENT", Long.class))
+                .thenThrow(new SQLException("conversion to class java.lang.Long from numeric not supported"));
+        when(resultSet.getLong("FK_POSITION_PAYMENT")).thenReturn(1660001L);
+        when(resultSet.wasNull()).thenReturn(false);
+
+        PositionPaymentSSEntity entity =
+                new JdbcPositionPaymentSnapshotReader(dataSource, DatasourceRegistry.OFFLINE_NDP004)
+                        .findByPaymentToken("token")
+                        .orElseThrow();
+
+        assertEquals(1660001L, entity.getFkPositionPayment());
+        verify(resultSet).getLong("FK_POSITION_PAYMENT");
+        verify(resultSet).wasNull();
+    }
+
+    @Test
     void findByPaymentToken_shouldReturnEmptyWhenNoMatchingTokenExists() throws Exception {
         JdbcDataSource dataSource = dataSource("jdbc:h2:mem:reader-empty;DB_CLOSE_DELAY=-1");
         try (Connection connection = dataSource.getConnection();

@@ -121,10 +121,15 @@ public class JdbcPositionPaymentSnapshotReader implements PositionPaymentSnapsho
                 .status(resultSet.getString("STATUS"))
                 .insertedTimestamp(toInstant(resultSet.getTimestamp("INSERTED_TIMESTAMP")))
                 .updatedTimestamp(toInstant(resultSet.getTimestamp("UPDATED_TIMESTAMP")))
-                .fkPositionPayment(resultSet.getObject("FK_POSITION_PAYMENT", Long.class))
+                .fkPositionPayment(getNullableLong(resultSet, "FK_POSITION_PAYMENT"))
                 .insertedBy(resultSet.getString("INSERTED_BY"))
                 .updatedBY(resultSet.getString("UPDATED_BY"))
                 .build();
+    }
+
+    private Long getNullableLong(ResultSet resultSet, String columnName) throws SQLException {
+        long value = resultSet.getLong(columnName);
+        return resultSet.wasNull() ? null : value;
     }
 
     private java.time.Instant toInstant(Timestamp timestamp) {
