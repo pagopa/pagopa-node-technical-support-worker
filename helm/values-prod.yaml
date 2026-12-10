@@ -47,7 +47,7 @@ microservice-chart: &microservice-chart
     capabilities:
       drop:
         - all
-  resources:
+  resources: &resources
     requests:
       memory: "300Mi"
       cpu: "200m"
@@ -176,28 +176,13 @@ nodo-observability:
   # The in-memory SSE projection and the Event Hubs catch-up need more heap than the shared defaults:
   # under 768Mi the JVM thrashed in GC until the health probes timed out.
   resources:
+    !!merge <<: *resources
     requests:
       memory: "768Mi"
       cpu: "200m"
     limits:
       memory: "1536Mi"
       cpu: "400m"
-  readinessProbe:
-    httpGet:
-      path: /q/health/ready
-      port: 8080
-    initialDelaySeconds: 30
-    failureThreshold: 30
-    periodSeconds: 5
-    timeoutSeconds: 5
-  livenessProbe:
-    httpGet:
-      path: /q/health/live
-      port: 8080
-    initialDelaySeconds: 30
-    failureThreshold: 30
-    periodSeconds: 5
-    timeoutSeconds: 5
   ingress:
     !!merge <<: *ingress
     path: /pagopa-nodo-observability-service/(.*)
