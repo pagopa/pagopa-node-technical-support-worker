@@ -164,6 +164,31 @@ node-technical-support:
 nodo-observability:
   !!merge <<: *microservice-chart
   fullnameOverride: "nodo-observability"
+  # The in-memory SSE projection and the Event Hubs catch-up need more heap than the shared defaults:
+  # under 768Mi the JVM thrashed in GC until the health probes timed out.
+  resources:
+    requests:
+      memory: "768Mi"
+      cpu: "200m"
+    limits:
+      memory: "1536Mi"
+      cpu: "400m"
+  readinessProbe:
+    httpGet:
+      path: /q/health/ready
+      port: 8080
+    initialDelaySeconds: 30
+    failureThreshold: 30
+    periodSeconds: 5
+    timeoutSeconds: 5
+  livenessProbe:
+    httpGet:
+      path: /q/health/live
+      port: 8080
+    initialDelaySeconds: 30
+    failureThreshold: 30
+    periodSeconds: 5
+    timeoutSeconds: 5
   ingress:
     !!merge <<: *ingress
     path: /pagopa-nodo-observability-service/(.*)
@@ -177,5 +202,6 @@ nodo-observability:
     OBSERVABILITY_DATASOURCE_MAX_SIZE: "20"
     OBSERVABILITY_RE_DIAGNOSTICS_ENABLED: "true"
     OBSERVABILITY_RE_INGESTION: "true"
+    JAVA_MAX_MEM_RATIO: "70"
   envSecret:
     !!merge <<: *envSecret

@@ -7,11 +7,13 @@ import io.quarkus.scheduler.Scheduled;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainAttempt;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainPayment;
 import it.gov.pagopa.nodetsworker.observability.domain.PrimitiveBucket;
+import it.gov.pagopa.nodetsworker.observability.domain.ProjectionLogic;
 import it.gov.pagopa.nodetsworker.observability.service.FreshnessService;
 import it.gov.pagopa.nodetsworker.observability.repository.ProjectionRepository;
 import it.gov.pagopa.nodetsworker.observability.repository.models.OutboxEntity;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -20,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
@@ -38,6 +41,19 @@ public class OutboxPublisher {
   /** Upper bound of outbox rows drained (and of payments reloaded) per tick. */
   @ConfigProperty(name = "observability.outbox.batch-size", defaultValue = "200")
   int batchSize = DEFAULT_BATCH_SIZE;
+
+  /**
+   * How far back the in-memory snapshot (and every snapshot kept for replay) holds payments. Aggregate
+   * subscribers whose window starts earlier get no {@code aggregate.delta}; a covered subscriber keeps the
+   * snapshot from forgetting the start of its window.
+   */
+  @ConfigProperty(name = "observability.sse.snapshot-horizon", defaultValue = "PT1H")
+  Duration snapshotHorizon = Duration.ofHours(1);
+
+  /** Minimum advance of the coverage before the snapshot is rebuilt without the payments that left it. */
+  static final Duration EVICTION_STEP = Duration.ofMinutes(1);
+
+  Supplier<Instant> clock = Instant::now;
 
   @Inject
   ProjectionRepository repository;
@@ -67,7 +83,9 @@ public class OutboxPublisher {
 
     if (previous == null) {
       // Once per process: the baseline snapshot every following delta is merged into.
-      previous = safeSnapshot(repository.loadBaseline());
+      Instant since = clock.get().minus(snapshotHorizon);
+      previous = safeSnapshot(repository.loadBaseline(since));
+      hub.setCoverage(since);
       if (rows.isEmpty()) {
         hub.setLastSnapshot(previous);
         return;
@@ -75,12 +93,44 @@ public class OutboxPublisher {
       publish(rows, previous, previous);
       return;
     }
+    previous = evictBeforeHorizon(previous);
     if (rows.isEmpty()) {
       return;
     }
     // Every projection write stores its outbox row in the same transaction, so the payments named by the
     // batch are the only ones that may differ from the previous snapshot.
     publish(rows, previous, merge(previous, rows));
+  }
+
+  /**
+   * Slide the coverage to the horizon (or to the earliest covered aggregate window) and drop the payments
+   * with no activity since then, under the hub monitor so no subscriber registers in between.
+   */
+  private List<DomainPayment> evictBeforeHorizon(List<DomainPayment> previous) {
+    synchronized (hub) {
+      Instant coverage = hub.coverage();
+      if (coverage == null) {
+        return previous;
+      }
+      Instant cutoff = clock.get().minus(snapshotHorizon);
+      Instant pinned = hub.earliestCoveredAggregateFrom();
+      if (pinned != null && pinned.isBefore(cutoff)) {
+        cutoff = pinned;
+      }
+      if (cutoff.isBefore(coverage.plus(EVICTION_STEP))) {
+        return previous;
+      }
+      List<DomainPayment> kept = new ArrayList<>();
+      for (DomainPayment p : previous) {
+        if (ProjectionLogic.activeSince(p, cutoff)) {
+          kept.add(p);
+        }
+      }
+      hub.setCoverage(cutoff);
+      hub.setLastSnapshot(kept);
+      LOG.debugf("SSE snapshot coverage moved to %s: %d of %d payments kept", cutoff, kept.size(), previous.size());
+      return kept;
+    }
   }
 
   private List<DomainPayment> merge(List<DomainPayment> previous, List<OutboxEntity> rows) {

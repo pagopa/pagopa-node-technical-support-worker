@@ -82,13 +82,17 @@ public class ProjectionRepository {
   }
 
   /**
-   * Load the whole visible projection with one short transaction per keyset page, for the publisher's
-   * once-per-process baseline: after a downtime the projection may be too large to read within the JTA
+   * Load the payments with activity since {@code since} (same rule as {@link #loadActiveIn}) with one short
+   * transaction per keyset page, for the publisher's once-per-process baseline: holding the whole retained
+   * projection in memory exhausts the heap, and after a downtime the projection may be too large to read within the JTA
    * timeout of a single transaction. Changes committed meanwhile are carried by outbox rows not yet
    * published, which reload their payments over this baseline.
    */
-  public List<DomainPayment> loadBaseline() {
-    return scan("", Map.of());
+  public List<DomainPayment> loadBaseline(Instant since) {
+    StringBuilder where = new StringBuilder();
+    Map<String, Object> params = new LinkedHashMap<>();
+    appendActiveIn(where, params, since, null, true);
+    return scan(where.toString(), params);
   }
 
   /** Load the visible projection, optionally restricted to a single creditor. */
@@ -111,6 +115,12 @@ public class ProjectionRepository {
     StringBuilder where = new StringBuilder();
     Map<String, Object> params = new LinkedHashMap<>();
     restrictToPa(where, params, allowedPa);
+    appendActiveIn(where, params, from, to, live);
+    return scan(where.toString(), params);
+  }
+
+  private static void appendActiveIn(StringBuilder where, Map<String, Object> params, Instant from, Instant to,
+      boolean live) {
     String upper = live ? "" : " AND %1$s < :to";
     where.append(" AND (p.id IN (SELECT t.payment.id FROM LogicalTransitionEntity t WHERE ")
         .append(transitionInWindow("t", upper))
@@ -126,7 +136,6 @@ public class ProjectionRepository {
     if (!live) {
       params.put("to", to);
     }
-    return scan(where.toString(), params);
   }
 
   /** Load the given payments (absent keys are simply missing from the result), sorted by key. */
