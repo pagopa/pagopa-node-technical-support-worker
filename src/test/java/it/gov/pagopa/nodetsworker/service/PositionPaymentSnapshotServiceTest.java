@@ -22,14 +22,14 @@ class PositionPaymentSnapshotServiceTest {
     PositionPaymentSnapshotService service;
 
     @InjectMock
-    NodeSnapshotRouter router;
+    OfflinePositionPaymentSnapshotReaderRouter router;
 
     PositionPaymentSnapshotReader reader = mock(PositionPaymentSnapshotReader.class);
 
     @Test
     void getByPaymentToken_shouldReturnDto_andUseRouterWithServiceIdentifier() {
         String token = "9ab5981f69744efb81f4ff67444e4d58";
-        String sid = "NDP003PROD";
+        String sid = "NDP001";
 
         when(router.resolve(sid)).thenReturn(reader);
 
@@ -72,7 +72,7 @@ class PositionPaymentSnapshotServiceTest {
     @Test
     void getByPaymentToken_shouldThrowAppException_whenTokenNotFound() {
         String token = "missing-token";
-        String sid = "NDP003PROD";
+        String sid = "NDP001";
 
         when(router.resolve(sid)).thenReturn(reader);
         when(reader.findByPaymentToken(token)).thenReturn(Optional.empty());

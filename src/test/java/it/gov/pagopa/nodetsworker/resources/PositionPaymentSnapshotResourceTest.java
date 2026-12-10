@@ -23,7 +23,7 @@ class PositionPaymentSnapshotResourceTest {
     @Test
     void getByPaymentToken_shouldReturn200_andJsonBody() {
         String token = "9ab5981f69744efb81f4ff67444e4d58";
-        String sid = "NDP003PROD";
+        String sid = "NDP001";
 
         PositionPaymentSnapshotDto dto = PositionPaymentSnapshotDto.builder()
                 .id(1680001L)
@@ -63,7 +63,7 @@ class PositionPaymentSnapshotResourceTest {
     @Test
     void getByPaymentToken_shouldReturn404_whenNotFound() {
         String token = "missing-token";
-        String sid = "NDP003PROD";
+        String sid = "NDP001";
 
         when(service.getByPaymentToken(token, sid))
                 .thenThrow(new AppException(AppErrorCodeMessageEnum.NOT_FOUND, "No snapshot row found"));

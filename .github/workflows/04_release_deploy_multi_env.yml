@@ -1,4 +1,4 @@
-name: Release And Deploy
+name: Release And Deploy (Multi Environment)
 
 # Controls when the workflow will run
 on:
