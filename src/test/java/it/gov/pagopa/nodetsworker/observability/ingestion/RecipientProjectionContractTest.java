@@ -184,8 +184,8 @@ class RecipientProjectionContractTest {
   void lateActualGenerationCorrectsInferredOccurrenceWithoutRegressingRecipient() throws Exception {
     event("receipt_recipient_NOTICE_SENT", "late-generation-send", "2026-10-20T10:00:00", "actualSend");
     long revision = payment().getProjectionRevision();
-    long aggregateRevision = repository.aggregateRevision();
     long outboxCount = repository.unpublishedOutbox(1000).size();
+    long aggregateRevision = repository.aggregateRevision();
     event("receipt_recipient_NOTICE_GENERATED", "late-generation-source", "2026-09-01T10:00:00",
         "actualGenerate");
     em.flush();
@@ -200,8 +200,8 @@ class RecipientProjectionContractTest {
     assertEquals("actualSend", entity.getTimeline().get(1).getTrigger());
     assertEquals(Instant.parse("2026-10-31T08:00:00Z"), entity.getExpiresAt());
     assertEquals(revision + 1, payment().getProjectionRevision());
-    assertEquals(aggregateRevision + 1, repository.aggregateRevision());
     assertEquals(outboxCount + 1, repository.unpublishedOutbox(1000).size());
+    assertEquals(aggregateRevision + 1, repository.aggregateRevision());
     var row = repository.unpublishedOutbox(1000).stream().filter(r -> NOTICE.equals(r.getNoticeNumber()))
         .reduce((a, b) -> b).orElseThrow();
     var changes = mapper.readTree(row.getPaymentChanges());

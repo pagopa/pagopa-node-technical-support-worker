@@ -23,7 +23,11 @@ public class ObservabilityPostgresProfile implements QuarkusTestProfile {
         "%test.quarkus.hibernate-orm.observability.database.generation", "none",
         "%test.quarkus.hibernate-orm.observability.database.default-schema", "observability",
         "%test.quarkus.liquibase.observability.migrate-at-start", "true",
-        "%test.quarkus.liquibase.observability.default-schema-name", "observability");
+        "%test.quarkus.liquibase.observability.default-schema-name", "observability",
+        // Small chunks so tests exercise backlogs processed across several transactions.
+        "%test.observability.outbox.sequencer.chunk-size", "10",
+        "%test.observability.primitives.sweep.chunk-size", "10",
+        "%test.observability.retention.delete-batch-size", "10");
   }
 
   @Override
