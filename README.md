@@ -67,8 +67,18 @@ reconnect must refresh instead of restoring expired histories.
 `payment.delta.changes` supports optional `recipientChanges` and `removedRecipientIds`,
 independently of `attemptChanges`. Each recipient change contains `recipientId` plus
 appended `transitions`, a complete `upsert`, or a `patch.timelineIncomplete`.
-Aggregate deltas include signed `recipientStates` and `matrices.recipient` differences,
-with `durationSnapshot` as an authoritative replacement, even when empty.
+Aggregate deltas include signed `recipientStates` and `matrices.recipient` differences.
+`durationSnapshot` is optional: when present it replaces the duration set authoritatively (even
+when empty); when absent the client keeps its previous quantiles and applies the signed
+`durations` differences. The publisher no longer sends it.
+
+The publisher keeps no projection snapshot in memory. Each payment outbox row stores the payment
+state before and after the change (`outbox_event.payment_before/payment_after`, written under the
+payment lock without raw tokens and cleared once published). Every aggregate field except the
+duration quantiles is a sum of per-payment contributions, so the delta of any window, up to the
+full retention, is derived from the changed payments alone. Rows written before these columns existed
+(`payment_state_format` null) still forward their `payment.delta`, but invalidate replay and close the
+aggregate streams so their clients reload the snapshot.
 The generated JSON/YAML OpenAPI describes these SSE data envelopes and strict snapshots;
 missing required recipient support must not be interpreted as an empty success.
 

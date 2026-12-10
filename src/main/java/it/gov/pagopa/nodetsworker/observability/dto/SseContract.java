@@ -97,10 +97,9 @@ public final class SseContract {
   }
 
   @Schema(name = "AggregateChanges", requiredProperties = {"counts", "logicalStates", "attemptStates",
-      "recipientStates", "traffic", "transitions", "matrices", "anomalies", "durations", "durationSnapshot",
-      "primitives"},
+      "recipientStates", "traffic", "transitions", "matrices", "anomalies", "durations", "primitives"},
       additionalProperties = Schema.False.class,
-      description = "Signed additive differences; durationSnapshot is the authoritative replacement, including an empty array.")
+      description = "Signed additive differences. durationSnapshot is optional: when present it is the authoritative replacement of the duration set (including an empty array); when absent the client keeps the previous quantiles and applies the durations differences.")
   public static class AggregateChanges {
     public DeltaCounts counts;
     public List<StateCountDto> logicalStates;

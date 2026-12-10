@@ -5,6 +5,7 @@ import io.quarkus.hibernate.orm.PersistenceUnit;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainAttempt;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainPayment;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainRecipient;
+import it.gov.pagopa.nodetsworker.observability.domain.PaymentStateCodec;
 import it.gov.pagopa.nodetsworker.observability.dto.AttemptDto;
 import it.gov.pagopa.nodetsworker.observability.dto.RecipientDto;
 import it.gov.pagopa.nodetsworker.observability.ingestion.AdmissionFilter.Admitted;
@@ -102,6 +103,7 @@ public class IngestionProjectionWriter {
     String pa = msg.getIdDominio();
     String notice = msg.getNoticeNumber();
     PaymentEntity payment = lockPayment(pa, notice);
+    DomainPayment before = stateOf(payment);
 
     Map<String, Object> changes = newChangesEnvelope();
     @SuppressWarnings("unchecked")
@@ -188,7 +190,7 @@ public class IngestionProjectionWriter {
     } else if (!created && initiallyTimelineIncomplete && firstPositionObservation) {
       changes.put("timelineIncomplete", false);
     }
-    writeOutbox(payment, changes, now);
+    writeOutbox(payment, before, changes, now, false);
     return new ApplyResult(true, anomaly);
   }
 
@@ -214,6 +216,7 @@ public class IngestionProjectionWriter {
     if (payment != null && sourceState.equals(payment.getCurrentState())) {
       return false;
     }
+    DomainPayment before = stateOf(payment);
     boolean created = payment == null;
     if (created) {
       payment = newPayment(paFiscalCode, noticeNumber);
@@ -227,7 +230,7 @@ public class IngestionProjectionWriter {
     if (created) {
       em.persist(payment);
     }
-    recordSyncChange(payment, changes, Instant.now());
+    recordSyncChange(payment, before, changes, Instant.now(), false);
     return true;
   }
 
@@ -258,6 +261,7 @@ public class IngestionProjectionWriter {
     if (attempt != null && sourceState.equals(attempt.getCurrentState())) {
       return false;
     }
+    DomainPayment before = stateOf(payment);
 
     boolean createdPayment = payment == null;
     if (createdPayment) {
@@ -322,27 +326,31 @@ public class IngestionProjectionWriter {
     if (createdPayment) {
       em.persist(payment);
     }
-    recordSyncChange(payment, changes, now);
+    recordSyncChange(payment, before, changes, now, false);
     return true;
   }
 
-  private void recordSyncChange(PaymentEntity payment, Map<String, Object> changes, Instant now) {
+  private void recordSyncChange(PaymentEntity payment, DomainPayment before, Map<String, Object> changes,
+      Instant now, boolean deleted) {
     payment.setProjectionRevision(payment.getProjectionRevision() + 1);
     if (payment.isTimelineIncomplete()
         || payment.getAttempts().stream().anyMatch(AttemptEntity::isTimelineIncomplete)) {
       changes.put("timelineIncomplete", true);
     }
-    writeOutbox(payment, changes, now);
+    writeOutbox(payment, before, changes, now, deleted);
   }
 
-  /** Publish retention removals in the same transaction as the deleted projection records. */
-  public void recordRetentionChange(PaymentEntity payment, List<String> attemptIds,
+  /**
+   * Publish retention removals in the same transaction as the deleted projection records; {@code before}
+   * is the payment state captured under the lock before any removal.
+   */
+  public void recordRetentionChange(PaymentEntity payment, DomainPayment before, List<String> attemptIds,
       List<String> recipientIds, boolean deleted, Instant now) {
     Map<String, Object> changes = newChangesEnvelope();
     changes.put("removedAttemptIds", attemptIds);
     changes.put("removedRecipientIds", recipientIds);
     changes.put("deleted", deleted);
-    recordSyncChange(payment, changes, now);
+    recordSyncChange(payment, before, changes, now, deleted);
   }
 
   // --- logical payment ------------------------------------------------------
@@ -795,8 +803,18 @@ public class IngestionProjectionWriter {
         .build());
   }
 
-  /** Unsequenced outbox row: {@code OutboxSequencer} assigns its sequence and revision after commit. */
-  private void writeOutbox(PaymentEntity payment, Map<String, Object> changes, Instant now) {
+  /** Detached state of a locked payment, captured before it is changed; {@code null} when absent. */
+  public static DomainPayment stateOf(PaymentEntity payment) {
+    return payment == null ? null : ProjectionMapper.toDomain(payment);
+  }
+
+  /**
+   * Unsequenced outbox row: {@code OutboxSequencer} assigns its sequence and revision after commit. It
+   * carries the payment state before and after the change, from which the publisher derives the aggregate
+   * delta without holding the projection in memory.
+   */
+  private void writeOutbox(PaymentEntity payment, DomainPayment before, Map<String, Object> changes, Instant now,
+      boolean deleted) {
     String json;
     try {
       json = objectMapper.writeValueAsString(changes);
@@ -808,6 +826,9 @@ public class IngestionProjectionWriter {
         .noticeNumber(payment.getNoticeNumber())
         .paymentRevision(payment.getProjectionRevision())
         .paymentChanges(json)
+        .paymentBefore(PaymentStateCodec.encode(before))
+        .paymentAfter(deleted ? null : PaymentStateCodec.encode(stateOf(payment)))
+        .paymentStateFormat(PaymentStateCodec.FORMAT)
         .suppressPayment(false)
         .createdAt(now)
         .published(false)

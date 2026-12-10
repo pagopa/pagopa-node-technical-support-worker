@@ -40,3 +40,6 @@ databaseChangeLog:
   - include:
       file: db/observability/changes/0011-primitive-call-overdue-index.sql
       relativeToChangelogFile: false
+  - include:
+      file: db/observability/changes/0012-outbox-payment-states.sql
+      relativeToChangelogFile: false

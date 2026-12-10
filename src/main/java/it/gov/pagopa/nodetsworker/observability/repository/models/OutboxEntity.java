@@ -62,6 +62,25 @@ public class OutboxEntity {
   @Column(name = "primitive_changes", columnDefinition = "text")
   private String primitiveChanges;
 
+  /**
+   * Payment state before the change (JSON {@code DomainPayment}, no raw tokens); {@code null} for a newly
+   * created payment. Together with {@link #paymentAfter} it is all the publisher needs to derive the
+   * aggregate delta. Cleared on publication.
+   */
+  @Column(name = "payment_before", columnDefinition = "text")
+  private String paymentBefore;
+
+  /** Payment state after the change; {@code null} when the payment was deleted. Cleared on publication. */
+  @Column(name = "payment_after", columnDefinition = "text")
+  private String paymentAfter;
+
+  /**
+   * Format of {@link #paymentBefore}/{@link #paymentAfter}: {@code null} on payment rows written before the
+   * states existed (no aggregate delta can be derived from them).
+   */
+  @Column(name = "payment_state_format")
+  private Short paymentStateFormat;
+
   /** When true the payment delta is suppressed for payment subscribers (revision-gap scenario). */
   @Column(name = "suppress_payment", nullable = false)
   private boolean suppressPayment;
