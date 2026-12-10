@@ -179,6 +179,7 @@ nodo-observability:
     path: /pagopa-nodo-observability-service/(.*)
   envConfig:
     !!merge <<: *envConfig
+    JAVA_OPTS: "-XX:-UseBASE64Intrinsics -XX:MaxRAMPercentage=70"
     OFFLINE_NDP004_DATASOURCE_ENABLED: "true"
     OFFLINE_NDP001_DATASOURCE_ENABLED: "true"
     ONLINE_NDP001_DATASOURCE_ENABLED: "true"
@@ -187,6 +188,5 @@ nodo-observability:
     OBSERVABILITY_DATASOURCE_MAX_SIZE: "20"
     OBSERVABILITY_RE_DIAGNOSTICS_ENABLED: "true"
     OBSERVABILITY_RE_INGESTION: "true"
-    JAVA_MAX_MEM_RATIO: "70"
   envSecret:
     !!merge <<: *envSecret
