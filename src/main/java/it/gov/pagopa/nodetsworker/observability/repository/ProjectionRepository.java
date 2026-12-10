@@ -1,6 +1,7 @@
 package it.gov.pagopa.nodetsworker.observability.repository;
 
 import io.quarkus.hibernate.orm.PersistenceUnit;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainAttempt;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainPayment;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainRecipient;
@@ -327,12 +328,12 @@ public class ProjectionRepository {
   }
 
   /**
-   * Current aggregate revision. Committed outbox rows are sequenced first, so the revision covers every
-   * change committed before the call (and the SSE replay starts right after it).
+   * Current aggregate revision, as last advanced by the outbox sequencer. It only reads
+   * {@code projection_meta}: sequencing runs in the scheduled publisher, never on the request path.
+   * Changes committed but not yet sequenced are delivered by the SSE replay after this revision.
    */
   @Transactional
   public long aggregateRevision() {
-    sequencer.sequencePending();
     return meta().getAggregateRevision();
   }
 
@@ -493,17 +494,17 @@ public class ProjectionRepository {
   // --- outbox (consumed by the SSE publisher) -------------------------------
 
   /**
-   * The oldest unpublished outbox rows, in sequence order. Rows committed so far are sequenced first,
-   * so the result is a prefix of the commit order and a later commit can never take a lower sequence.
+   * The oldest unpublished outbox rows, in sequence order. Committed rows are sequenced first (in
+   * bounded chunks, each committed on its own), so the result is a prefix of the commit order and a later
+   * commit can never take a lower sequence. Called by the scheduled publisher only.
    */
-  @Transactional
   public List<OutboxEntity> unpublishedOutbox(int limit) {
     sequencer.sequencePending();
-    return em.createQuery(
+    return QuarkusTransaction.joiningExisting().call(() -> em.createQuery(
             "SELECT o FROM OutboxEntity o WHERE o.published = false AND o.sequenceNo IS NOT NULL"
                 + " ORDER BY o.sequenceNo", OutboxEntity.class)
         .setMaxResults(limit)
-        .getResultList();
+        .getResultList());
   }
 
   /** Mark a drained batch as published with one bulk update per {@code pageSize} ids. */

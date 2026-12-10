@@ -12,6 +12,7 @@ import it.gov.pagopa.nodetsworker.observability.domain.DomainAttempt;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainPayment;
 import it.gov.pagopa.nodetsworker.observability.ingestion.ReIngestionService;
 import it.gov.pagopa.nodetsworker.observability.ingestion.ReMessage;
+import it.gov.pagopa.nodetsworker.observability.repository.OutboxSequencer;
 import it.gov.pagopa.nodetsworker.observability.repository.ProjectionRepository;
 import it.gov.pagopa.nodetsworker.observability.repository.models.OutboxEntity;
 import it.gov.pagopa.nodetsworker.observability.service.FreshnessService;
@@ -30,6 +31,7 @@ import org.mockito.InOrder;
 class OutboxPublisherTest {
   @Inject ReIngestionService ingestion;
   @Inject ProjectionRepository repository;
+  @Inject OutboxSequencer sequencer;
   @Inject ObjectMapper mapper;
 
   @Inject
@@ -202,6 +204,7 @@ class OutboxPublisherTest {
     event.setTipoEvento("actualSend");
     assertEquals(ReIngestionService.Outcome.APPLIED, ingestion.ingest(event));
     var before = repository.loadVisible(null);
+    sequencer.sequencePending();
     long beforeRevision = repository.aggregateRevision();
     event.setStatus("receipt_recipient_NOTICE_GENERATED");
     event.setUniqueId("publication-generation");
