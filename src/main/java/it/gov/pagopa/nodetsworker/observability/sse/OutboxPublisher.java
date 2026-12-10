@@ -67,7 +67,7 @@ public class OutboxPublisher {
 
     if (previous == null) {
       // Once per process: the baseline snapshot every following delta is merged into.
-      previous = safeSnapshot(repository.loadVisible(null));
+      previous = safeSnapshot(repository.loadBaseline());
       if (rows.isEmpty()) {
         hub.setLastSnapshot(previous);
         return;

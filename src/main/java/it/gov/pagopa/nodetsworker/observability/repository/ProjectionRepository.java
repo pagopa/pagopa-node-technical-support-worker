@@ -70,6 +70,27 @@ public class ProjectionRepository {
   @ConfigProperty(name = "observability.projection.page-size", defaultValue = "500")
   int pageSize = 500;
 
+  /** Upper bound of the rows removed by one retention bulk-delete transaction. */
+  @ConfigProperty(name = "observability.retention.delete-batch-size", defaultValue = "5000")
+  int retentionDeleteBatchSize = 5000;
+
+  @ConfigProperty(name = "quarkus.datasource.observability.db-kind", defaultValue = "postgresql")
+  String dbKind = "postgresql";
+
+  private boolean isPostgres() {
+    return "postgresql".equalsIgnoreCase(dbKind);
+  }
+
+  /**
+   * Load the whole visible projection with one short transaction per keyset page, for the publisher's
+   * once-per-process baseline: after a downtime the projection may be too large to read within the JTA
+   * timeout of a single transaction. Changes committed meanwhile are carried by outbox rows not yet
+   * published, which reload their payments over this baseline.
+   */
+  public List<DomainPayment> loadBaseline() {
+    return scan("", Map.of());
+  }
+
   /** Load the visible projection, optionally restricted to a single creditor. */
   @Transactional
   public List<DomainPayment> loadVisible(String allowedPa) {
@@ -147,19 +168,23 @@ public class ProjectionRepository {
   /** Keyset scan over the payment id: bounded statements, no OFFSET, no entity kept in the persistence context. */
   private List<DomainPayment> scan(String where, Map<String, Object> params) {
     List<DomainPayment> out = new ArrayList<>();
-    long after = Long.MIN_VALUE;
+    long[] after = {Long.MIN_VALUE};
     while (true) {
-      var query = em.createQuery(PAYMENT_COLUMNS + " WHERE p.id > :after" + where + " ORDER BY p.id",
-              Object[].class)
-          .setParameter("after", after)
-          .setMaxResults(pageSize);
-      params.forEach(query::setParameter);
-      List<Object[]> rows = query.getResultList();
-      out.addAll(hydrate(rows));
+      // Each page joins the caller's transaction, or runs in its own when there is none.
+      List<Object[]> rows = QuarkusTransaction.joiningExisting().call(() -> {
+        var query = em.createQuery(PAYMENT_COLUMNS + " WHERE p.id > :after" + where + " ORDER BY p.id",
+                Object[].class)
+            .setParameter("after", after[0])
+            .setMaxResults(pageSize);
+        params.forEach(query::setParameter);
+        List<Object[]> page = query.getResultList();
+        out.addAll(hydrate(page));
+        return page;
+      });
       if (rows.size() < pageSize) {
         return out;
       }
-      after = (Long) rows.get(rows.size() - 1)[0];
+      after[0] = (Long) rows.get(rows.size() - 1)[0];
     }
   }
 
@@ -528,25 +553,47 @@ public class ProjectionRepository {
    *
    * <p>The candidate payments are locked in id order, one page at a time, and re-evaluated under the
    * lock: a concurrent writer of the same payment is serialized, writers of other payments are not blocked.
+   * Each page and each bulk-delete batch of at most {@code retention.delete-batch-size} rows commits on
+   * its own (joining the caller's transaction only when one is active), so a backlog accumulated during
+   * a downtime never needs a transaction longer than the JTA timeout and progress survives a failure.
    */
-  @Transactional
   public int sweepExpired(Instant now, Instant outboxCutoff) {
-    List<Long> candidates = retentionCandidates(now);
+    List<Long> candidates = QuarkusTransaction.joiningExisting().call(() -> retentionCandidates(now));
     int removed = 0;
     for (int start = 0; start < candidates.size(); start += pageSize) {
-      removed += sweepPayments(candidates.subList(start, Math.min(candidates.size(), start + pageSize)), now);
+      List<Long> page = candidates.subList(start, Math.min(candidates.size(), start + pageSize));
+      removed += QuarkusTransaction.joiningExisting().call(() -> sweepPayments(page, now));
     }
-    em.createQuery("DELETE FROM InboxEntity i WHERE i.expiresAt <= :now")
-        .setParameter("now", now).executeUpdate();
-    em.createQuery("DELETE FROM IngestionAnomalyEntity a WHERE a.recordedAt <= :cutoff")
-        .setParameter("cutoff", outboxCutoff).executeUpdate();
-    em.createQuery("DELETE FROM PrimitiveCountEntity c WHERE c.bucketStart <= :cutoff")
-        .setParameter("cutoff", outboxCutoff).executeUpdate();
-    em.createQuery("DELETE FROM PrimitiveWarningEntity w WHERE w.calledAt <= :cutoff")
-        .setParameter("cutoff", outboxCutoff).executeUpdate();
-    em.createQuery("DELETE FROM OutboxEntity o WHERE o.published = true AND o.createdAt <= :cutoff")
-        .setParameter("cutoff", outboxCutoff).executeUpdate();
+    deleteInBatches("InboxEntity i WHERE i.expiresAt <= :t", "ingestion_inbox",
+        "expires_at <= :t", "expires_at", now);
+    deleteInBatches("IngestionAnomalyEntity a WHERE a.recordedAt <= :t", "ingestion_anomaly",
+        "recorded_at <= :t", "recorded_at", outboxCutoff);
+    deleteInBatches("PrimitiveCountEntity c WHERE c.bucketStart <= :t", "primitive_count",
+        "bucket_start <= :t", "bucket_start", outboxCutoff);
+    deleteInBatches("PrimitiveWarningEntity w WHERE w.calledAt <= :t", "primitive_warning",
+        "called_at <= :t", null, outboxCutoff);
+    deleteInBatches("OutboxEntity o WHERE o.published = true AND o.createdAt <= :t", "outbox_event",
+        "published = true AND created_at <= :t", "published, sequence_no", outboxCutoff);
     return removed;
+  }
+
+  /**
+   * Delete the rows of {@code table} matching {@code where} in committed batches, optionally walking an
+   * indexed {@code orderBy}. H2 (tests only) has no batched form and runs the JPQL bulk delete once.
+   */
+  private void deleteInBatches(String jpql, String table, String where, String orderBy, Instant t) {
+    if (!isPostgres()) {
+      QuarkusTransaction.joiningExisting().run(() ->
+          em.createQuery("DELETE FROM " + jpql).setParameter("t", t).executeUpdate());
+      return;
+    }
+    String sql = "DELETE FROM observability." + table + " WHERE ctid IN (SELECT ctid FROM observability."
+        + table + " WHERE " + where + (orderBy == null ? "" : " ORDER BY " + orderBy) + " LIMIT :limit)";
+    int deleted;
+    do {
+      deleted = QuarkusTransaction.joiningExisting().call(() -> em.createNativeQuery(sql)
+          .setParameter("t", t).setParameter("limit", retentionDeleteBatchSize).executeUpdate());
+    } while (deleted == retentionDeleteBatchSize);
   }
 
   /** Ids, in ascending order, of the payments that may have retention work. */

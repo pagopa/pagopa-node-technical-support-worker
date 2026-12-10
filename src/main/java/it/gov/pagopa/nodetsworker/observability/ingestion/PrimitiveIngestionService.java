@@ -1,6 +1,7 @@
 package it.gov.pagopa.nodetsworker.observability.ingestion;
 
 import io.quarkus.hibernate.orm.PersistenceUnit;
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import it.gov.pagopa.nodetsworker.observability.domain.PrimitiveBucket;
 import it.gov.pagopa.nodetsworker.observability.domain.PrimitiveDirection;
 import it.gov.pagopa.nodetsworker.observability.domain.PrimitiveLogic;
@@ -13,7 +14,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
-import jakarta.transaction.Transactional;
+import jakarta.persistence.FlushModeType;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.hibernate.LockOptions;
 
 /**
  * Counts primitive calls from the RE interface events (spec §3.3.2). A REQ and a RESP are paired by
@@ -31,7 +33,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * budget has elapsed. The warning is attributed to the minute of the request, like the call itself,
  * and its request attributes are kept in {@code primitive_warning} for the detail list.
  *
- * <p>All writes run in the caller's transaction on the {@code observability} persistence unit and are
+ * <p>Ingestion writes run in the caller's transaction (the sweep commits its own bounded chunks) on the {@code observability} persistence unit and are
  * published as one aggregate-only outbox row, sequenced after commit. Existing {@code primitive_call}
  * rows are serialized by row locks; PostgreSQL creates missing call rows with {@code ON CONFLICT DO
  * NOTHING} and applies counter deltas with atomic upserts, so concurrent first observations do not use
@@ -54,6 +56,14 @@ public class PrimitiveIngestionService {
 
   @ConfigProperty(name = "observability.primitives.pending-ttl-seconds", defaultValue = "300")
   long pendingTtlSeconds;
+
+  /** Upper bound of the rows flagged or deleted by one sweep transaction. */
+  @ConfigProperty(name = "observability.primitives.sweep.chunk-size", defaultValue = "1000")
+  int sweepChunkSize = 1000;
+
+  /** Once spent, {@link #sweep(Instant)} stops after the current chunk; the next run resumes. */
+  @ConfigProperty(name = "observability.primitives.sweep.time-budget", defaultValue = "10s")
+  Duration sweepTimeBudget = Duration.ofSeconds(10);
 
   @ConfigProperty(name = "quarkus.datasource.observability.db-kind", defaultValue = "postgresql")
   String observabilityDbKind;
@@ -108,30 +118,82 @@ public class PrimitiveIngestionService {
    * request time and the time it was ingested are both older than the budget, so a request replayed
    * late still gets the budget to see its response.
    *
+   * <p>The work is split into committed chunks of at most {@code sweep.chunk-size} rows (they join the
+   * caller's transaction only when one is active) and stops once the time budget is spent; the next run
+   * resumes. Rows locked by an ingestion transaction are skipped, never awaited. Stale rows are dropped
+   * only once every overdue call has been flagged, so a backlog never loses a warning.
+   *
    * @return the number of calls newly flagged as warnings
    */
-  @Transactional
   public int sweep(Instant now) {
-    Instant cutoff = now.minusSeconds(responseBudgetSeconds);
-    List<PrimitiveCallEntity> overdue = em.createQuery(
-            "SELECT c FROM PrimitiveCallEntity c WHERE c.warned = false AND c.requestAt IS NOT NULL"
-                + " AND c.responseAt IS NULL AND c.requestAt <= :cutoff AND c.createdAt <= :cutoff"
-                + " ORDER BY c.id",
-            PrimitiveCallEntity.class)
-        .setParameter("cutoff", cutoff)
-        .setLockMode(LockModeType.PESSIMISTIC_WRITE)
-        .getResultList();
-    Map<Key, long[]> deltas = new TreeMap<>(KEY_ORDER);
-    for (PrimitiveCallEntity call : overdue) {
-      call.setWarned(true);
-      recordWarning(call);
-      add(deltas, call, 0, 0, 1);
+    long deadline = System.nanoTime() + sweepTimeBudget.toNanos();
+    int flagged = 0;
+    while (true) {
+      int chunk = sweepChunk(now, sweepChunkSize);
+      flagged += chunk;
+      if (chunk < sweepChunkSize) {
+        break;
+      }
+      if (System.nanoTime() - deadline >= 0) {
+        return flagged;
+      }
     }
-    flush(deltas, now);
-    em.createQuery("DELETE FROM PrimitiveCallEntity c WHERE c.createdAt <= :stale")
-        .setParameter("stale", now.minus(Duration.ofSeconds(pendingTtlSeconds)))
-        .executeUpdate();
-    return overdue.size();
+    Instant stale = now.minus(Duration.ofSeconds(pendingTtlSeconds));
+    int deleted;
+    do {
+      deleted = deleteStaleChunk(stale, sweepChunkSize);
+    } while (deleted == sweepChunkSize && System.nanoTime() - deadline < 0);
+    return flagged;
+  }
+
+  /**
+   * Flag at most {@code limit} overdue calls, in id order, in one transaction. Calls locked by a
+   * concurrent ingestion are skipped and picked up by a later run.
+   *
+   * @return the number of calls flagged
+   */
+  public int sweepChunk(Instant now, int limit) {
+    Instant cutoff = now.minusSeconds(responseBudgetSeconds);
+    return QuarkusTransaction.joiningExisting().call(() -> {
+      List<PrimitiveCallEntity> overdue = em.createQuery(
+              "SELECT c FROM PrimitiveCallEntity c WHERE c.warned = false AND c.requestAt IS NOT NULL"
+                  + " AND c.responseAt IS NULL AND c.requestAt <= :cutoff AND c.createdAt <= :cutoff"
+                  + " ORDER BY c.id",
+              PrimitiveCallEntity.class)
+          .setParameter("cutoff", cutoff)
+          .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+          .setHint("jakarta.persistence.lock.timeout", LockOptions.SKIP_LOCKED)
+          .setMaxResults(limit)
+          .getResultList();
+      Map<Key, long[]> deltas = new TreeMap<>(KEY_ORDER);
+      for (PrimitiveCallEntity call : overdue) {
+        call.setWarned(true);
+        recordWarning(call);
+        add(deltas, call, 0, 0, 1);
+      }
+      flush(deltas, now);
+      return overdue.size();
+    });
+  }
+
+  /** Delete at most {@code limit} stale work rows in one transaction, skipping rows locked by ingestion. */
+  private int deleteStaleChunk(Instant stale, int limit) {
+    return QuarkusTransaction.joiningExisting().call(() -> {
+      if (!isPostgres()) {
+        return em.createQuery("DELETE FROM PrimitiveCallEntity c WHERE c.createdAt <= :stale")
+            .setParameter("stale", stale)
+            .executeUpdate();
+      }
+      return em.createNativeQuery("""
+          DELETE FROM observability.primitive_call
+          WHERE id IN (SELECT id FROM observability.primitive_call
+                       WHERE created_at <= :stale ORDER BY id LIMIT :limit
+                       FOR UPDATE SKIP LOCKED)
+          """)
+          .setParameter("stale", stale)
+          .setParameter("limit", limit)
+          .executeUpdate();
+    });
   }
 
   private void settle(PrimitiveCallEntity call, Map<Key, long[]> deltas) {
@@ -270,6 +332,10 @@ public class PrimitiveIngestionService {
     writer.recordPrimitiveChanges(changes, now);
   }
 
+  /**
+   * The upsert only touches {@code primitive_count}, which no pending entity change maps to, so it skips
+   * the auto-flush: otherwise every upsert would dirty-check the whole persistence context.
+   */
   private void upsertCounter(Key key, long[] delta) {
     em.createNativeQuery("""
         INSERT INTO observability.primitive_count AS current
@@ -294,6 +360,7 @@ public class PrimitiveIngestionService {
         .setParameter("requests", delta[0])
         .setParameter("responses", delta[1])
         .setParameter("warnings", delta[2])
+        .setFlushMode(FlushModeType.COMMIT)
         .executeUpdate();
   }
 

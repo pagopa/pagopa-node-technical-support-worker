@@ -68,7 +68,7 @@ class OutboxPublisherTest {
     publisher.poll();
 
     verify(publisher.repository).unpublishedOutbox(OutboxPublisher.DEFAULT_BATCH_SIZE);
-    verify(publisher.repository, never()).loadVisible(any());
+    verify(publisher.repository, never()).loadBaseline();
     verify(publisher.repository, never()).loadByKeys(any());
     verify(publisher.hub, never()).publish(any());
   }
@@ -79,11 +79,11 @@ class OutboxPublisherTest {
     List<DomainPayment> all = List.of(payment("1", 1, "secret"));
     when(publisher.hub.lastSnapshot()).thenReturn(null);
     when(publisher.repository.unpublishedOutbox(anyInt())).thenReturn(List.of());
-    when(publisher.repository.loadVisible(null)).thenReturn(all);
+    when(publisher.repository.loadBaseline()).thenReturn(all);
 
     publisher.poll();
 
-    verify(publisher.repository, times(1)).loadVisible(null);
+    verify(publisher.repository, times(1)).loadBaseline();
     verify(publisher.hub).setLastSnapshot(all);
     assertNull(all.get(0).getAttempts().get(0).getPaymentToken(), "snapshots never keep raw tokens");
   }
@@ -107,7 +107,7 @@ class OutboxPublisherTest {
 
     publisher.poll();
 
-    verify(publisher.repository, never()).loadVisible(any());
+    verify(publisher.repository, never()).loadBaseline();
     verify(publisher.repository).loadByKeys(List.of(
         new ProjectionRepository.PaymentKey("90000000001", "B"),
         new ProjectionRepository.PaymentKey("90000000001", "C"),
@@ -171,7 +171,7 @@ class OutboxPublisherTest {
     publisher.hub = mock(SseHub.class);
     publisher.freshnessService = mock(FreshnessService.class);
     publisher.objectMapper = new ObjectMapper();
-    when(publisher.repository.loadVisible(null)).thenReturn(List.of());
+    when(publisher.repository.loadBaseline()).thenReturn(List.of());
     when(publisher.repository.unpublishedOutbox(anyInt())).thenReturn(List.of(
         OutboxEntity.builder().id(1L).sequenceNo(10L).aggregateRevision(7L).paymentRevision(5L)
             .paFiscalCode("90000000009").noticeNumber("990000000000000001")
