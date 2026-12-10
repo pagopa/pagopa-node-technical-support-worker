@@ -76,6 +76,14 @@ public class ProjectionRepository {
   @ConfigProperty(name = "observability.retention.delete-batch-size", defaultValue = "5000")
   int retentionDeleteBatchSize = 5000;
 
+  /** {@code SET LOCAL lock_timeout} of each retention transaction. */
+  @ConfigProperty(name = "observability.jobs.lock-timeout", defaultValue = "5s")
+  java.time.Duration jobLockTimeout = java.time.Duration.ofSeconds(5);
+
+  /** {@code SET LOCAL statement_timeout} of each retention transaction, below the JTA timeout. */
+  @ConfigProperty(name = "observability.jobs.statement-timeout", defaultValue = "20s")
+  java.time.Duration jobStatementTimeout = java.time.Duration.ofSeconds(20);
+
   @ConfigProperty(name = "quarkus.datasource.observability.db-kind", defaultValue = "postgresql")
   String dbKind = "postgresql";
 
@@ -765,7 +773,10 @@ public class ProjectionRepository {
     int removed = 0;
     for (int start = 0; start < candidates.size(); start += pageSize) {
       List<Long> page = candidates.subList(start, Math.min(candidates.size(), start + pageSize));
-      removed += QuarkusTransaction.joiningExisting().call(() -> sweepPayments(page, now));
+      removed += QuarkusTransaction.joiningExisting().call(() -> {
+        jobTimeouts();
+        return sweepPayments(page, now);
+      });
     }
     deleteInBatches("InboxEntity i WHERE i.expiresAt <= :t", "ingestion_inbox",
         "expires_at <= :t", "expires_at", now);
@@ -794,9 +805,19 @@ public class ProjectionRepository {
         + table + " WHERE " + where + (orderBy == null ? "" : " ORDER BY " + orderBy) + " LIMIT :limit)";
     int deleted;
     do {
-      deleted = QuarkusTransaction.joiningExisting().call(() -> em.createNativeQuery(sql)
-          .setParameter("t", t).setParameter("limit", retentionDeleteBatchSize).executeUpdate());
+      deleted = QuarkusTransaction.joiningExisting().call(() -> {
+        jobTimeouts();
+        return em.createNativeQuery(sql)
+            .setParameter("t", t).setParameter("limit", retentionDeleteBatchSize).executeUpdate();
+      });
     } while (deleted == retentionDeleteBatchSize);
+  }
+
+  /** Bounded lock and statement waits for one retention transaction (PostgreSQL only). */
+  private void jobTimeouts() {
+    if (isPostgres()) {
+      LocalTimeouts.apply(em, jobLockTimeout, jobStatementTimeout);
+    }
   }
 
   /** Ids, in ascending order, of the payments that may have retention work. */

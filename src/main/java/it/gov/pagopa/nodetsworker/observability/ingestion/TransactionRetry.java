@@ -24,8 +24,12 @@ public class TransactionRetry {
 
   private static final Logger LOG = Logger.getLogger(TransactionRetry.class);
 
-  /** unique_violation, serialization_failure, deadlock_detected, H2 lock timeout, H2 duplicate key. */
-  private static final Set<String> TRANSIENT_SQL_STATES = Set.of("23505", "40001", "40P01", "HYT00", "90131");
+  /**
+   * unique_violation, serialization_failure, deadlock_detected, lock_not_available (lock_timeout), H2 lock
+   * timeout, H2 duplicate key.
+   */
+  private static final Set<String> TRANSIENT_SQL_STATES =
+      Set.of("23505", "40001", "40P01", "55P03", "HYT00", "90131");
 
   @ConfigProperty(name = "observability.ingestion.transaction-attempts", defaultValue = "5")
   int maxAttempts = 5;

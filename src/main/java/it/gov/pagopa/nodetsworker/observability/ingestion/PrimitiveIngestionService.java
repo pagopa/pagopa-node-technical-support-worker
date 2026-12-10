@@ -14,9 +14,13 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
-import jakarta.persistence.FlushModeType;
+import it.gov.pagopa.nodetsworker.observability.repository.LocalTimeouts;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -24,6 +28,8 @@ import java.util.Map;
 import java.util.TreeMap;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.hibernate.LockOptions;
+import org.hibernate.Session;
+import org.jboss.logging.Logger;
 
 /**
  * Counts primitive calls from the RE interface events (spec §3.3.2). A REQ and a RESP are paired by
@@ -42,7 +48,12 @@ import org.hibernate.LockOptions;
 @ApplicationScoped
 public class PrimitiveIngestionService {
 
+  private static final Logger LOG = Logger.getLogger(PrimitiveIngestionService.class);
+
   private static final int DIMENSION_MAX = 64;
+
+  /** Rows per upsert statement, well within the PostgreSQL bind-parameter limit. */
+  private static final int UPSERT_BATCH = 1000;
 
   @Inject
   @PersistenceUnit("observability")
@@ -58,12 +69,24 @@ public class PrimitiveIngestionService {
   long pendingTtlSeconds;
 
   /** Upper bound of the rows flagged or deleted by one sweep transaction. */
-  @ConfigProperty(name = "observability.primitives.sweep.chunk-size", defaultValue = "1000")
-  int sweepChunkSize = 1000;
+  @ConfigProperty(name = "observability.primitives.sweep.chunk-size", defaultValue = "100")
+  int sweepChunkSize = 100;
 
   /** Once spent, {@link #sweep(Instant)} stops after the current chunk; the next run resumes. */
   @ConfigProperty(name = "observability.primitives.sweep.time-budget", defaultValue = "10s")
   Duration sweepTimeBudget = Duration.ofSeconds(10);
+
+  /** Wait for a counter row held by ingestion before a sweep chunk gives up (and its call locks). */
+  @ConfigProperty(name = "observability.primitives.sweep.lock-timeout", defaultValue = "1s")
+  Duration sweepLockTimeout = Duration.ofSeconds(1);
+
+  /** Upper bound of each statement of a sweep chunk. */
+  @ConfigProperty(name = "observability.primitives.sweep.statement-timeout", defaultValue = "10s")
+  Duration sweepStatementTimeout = Duration.ofSeconds(10);
+
+  /** JTA timeout of one sweep chunk, well below the 60 s default. */
+  @ConfigProperty(name = "observability.primitives.sweep.transaction-timeout", defaultValue = "15s")
+  Duration sweepTransactionTimeout = Duration.ofSeconds(15);
 
   @ConfigProperty(name = "quarkus.datasource.observability.db-kind", defaultValue = "postgresql")
   String observabilityDbKind;
@@ -120,29 +143,38 @@ public class PrimitiveIngestionService {
    *
    * <p>The work is split into committed chunks of at most {@code sweep.chunk-size} rows (they join the
    * caller's transaction only when one is active) and stops once the time budget is spent; the next run
-   * resumes. Rows locked by an ingestion transaction are skipped, never awaited. Stale rows are dropped
-   * only once every overdue call has been flagged, so a backlog never loses a warning.
+   * resumes. Rows locked by an ingestion transaction are skipped, never awaited. On PostgreSQL a chunk
+   * also gives up, rolling back and releasing its call locks, when a counter row stays locked beyond
+   * {@code sweep.lock-timeout}: ingestion waiting on those calls proceeds and the next run retries. Stale
+   * rows are dropped only once every overdue call has been flagged, so a backlog never loses a warning.
    *
    * @return the number of calls newly flagged as warnings
    */
   public int sweep(Instant now) {
     long deadline = System.nanoTime() + sweepTimeBudget.toNanos();
     int flagged = 0;
-    while (true) {
-      int chunk = sweepChunk(now, sweepChunkSize);
-      flagged += chunk;
-      if (chunk < sweepChunkSize) {
-        break;
+    try {
+      while (true) {
+        int chunk = sweepChunk(now, sweepChunkSize);
+        flagged += chunk;
+        if (chunk < sweepChunkSize) {
+          break;
+        }
+        if (System.nanoTime() - deadline >= 0) {
+          return flagged;
+        }
       }
-      if (System.nanoTime() - deadline >= 0) {
-        return flagged;
+      Instant stale = now.minus(Duration.ofSeconds(pendingTtlSeconds));
+      int deleted;
+      do {
+        deleted = deleteStaleChunk(stale, sweepChunkSize);
+      } while (deleted == sweepChunkSize && System.nanoTime() - deadline < 0);
+    } catch (RuntimeException e) {
+      if (!LocalTimeouts.isTimeout(e)) {
+        throw e;
       }
+      LOG.infof("Primitive sweep yielded to concurrent ingestion after %d flagged calls: %s", flagged, e);
     }
-    Instant stale = now.minus(Duration.ofSeconds(pendingTtlSeconds));
-    int deleted;
-    do {
-      deleted = deleteStaleChunk(stale, sweepChunkSize);
-    } while (deleted == sweepChunkSize && System.nanoTime() - deadline < 0);
     return flagged;
   }
 
@@ -154,21 +186,14 @@ public class PrimitiveIngestionService {
    */
   public int sweepChunk(Instant now, int limit) {
     Instant cutoff = now.minusSeconds(responseBudgetSeconds);
-    return QuarkusTransaction.joiningExisting().call(() -> {
-      List<PrimitiveCallEntity> overdue = em.createQuery(
-              "SELECT c FROM PrimitiveCallEntity c WHERE c.warned = false AND c.requestAt IS NOT NULL"
-                  + " AND c.responseAt IS NULL AND c.requestAt <= :cutoff AND c.createdAt <= :cutoff"
-                  + " ORDER BY c.id",
-              PrimitiveCallEntity.class)
-          .setParameter("cutoff", cutoff)
-          .setLockMode(LockModeType.PESSIMISTIC_WRITE)
-          .setHint("jakarta.persistence.lock.timeout", LockOptions.SKIP_LOCKED)
-          .setMaxResults(limit)
-          .getResultList();
+    return QuarkusTransaction.joiningExisting().timeout(transactionTimeoutSeconds()).call(() -> {
+      if (!isPostgres()) {
+        return sweepChunkPortable(cutoff, limit, now);
+      }
+      LocalTimeouts.apply(em, sweepLockTimeout, sweepStatementTimeout);
+      List<PrimitiveCallEntity> overdue = flagOverdue(cutoff, limit);
       Map<Key, long[]> deltas = new TreeMap<>(KEY_ORDER);
       for (PrimitiveCallEntity call : overdue) {
-        call.setWarned(true);
-        recordWarning(call);
         add(deltas, call, 0, 0, 1);
       }
       flush(deltas, now);
@@ -176,24 +201,101 @@ public class PrimitiveIngestionService {
     });
   }
 
+  private int sweepChunkPortable(Instant cutoff, int limit, Instant now) {
+    List<PrimitiveCallEntity> overdue = em.createQuery(
+            "SELECT c FROM PrimitiveCallEntity c WHERE c.warned = false AND c.requestAt IS NOT NULL"
+                + " AND c.responseAt IS NULL AND c.requestAt <= :cutoff AND c.createdAt <= :cutoff"
+                + " ORDER BY c.id",
+            PrimitiveCallEntity.class)
+        .setParameter("cutoff", cutoff)
+        .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+        .setHint("jakarta.persistence.lock.timeout", LockOptions.SKIP_LOCKED)
+        .setMaxResults(limit)
+        .getResultList();
+    Map<Key, long[]> deltas = new TreeMap<>(KEY_ORDER);
+    for (PrimitiveCallEntity call : overdue) {
+      call.setWarned(true);
+      recordWarning(call);
+      add(deltas, call, 0, 0, 1);
+    }
+    flush(deltas, now);
+    return overdue.size();
+  }
+
+  /**
+   * One statement claims the chunk ({@code SKIP LOCKED}, served by {@code idx_primitive_call_overdue}),
+   * flags it and records its warnings, without loading entities into the persistence context. The
+   * returned calls are detached copies carrying only the counter dimensions.
+   */
+  private List<PrimitiveCallEntity> flagOverdue(Instant cutoff, int limit) {
+    return em.unwrap(Session.class).doReturningWork(connection -> {
+      List<PrimitiveCallEntity> rows = new ArrayList<>();
+      try (PreparedStatement statement = connection.prepareStatement("""
+          WITH overdue AS (
+              SELECT id FROM observability.primitive_call
+              WHERE warned = false AND request_at IS NOT NULL AND response_at IS NULL
+                AND request_at <= ? AND created_at <= ?
+              ORDER BY id LIMIT ?
+              FOR UPDATE SKIP LOCKED),
+          flagged AS (
+              UPDATE observability.primitive_call c SET warned = true
+              FROM overdue o WHERE c.id = o.id
+              RETURNING c.request_at, c.service_identifier, c.tipo_evento, c.direction, c.psp, c.canale,
+                        c.stazione, c.pa_fiscal_code),
+          warnings AS (
+              INSERT INTO observability.primitive_warning
+                  (called_at, service_identifier, primitive, psp, canale, pa_fiscal_code, stazione)
+              SELECT request_at, service_identifier, tipo_evento, psp, canale, pa_fiscal_code, stazione
+              FROM flagged)
+          SELECT request_at, service_identifier, tipo_evento, direction, psp, canale, stazione FROM flagged
+          """)) {
+        statement.setObject(1, utc(cutoff));
+        statement.setObject(2, utc(cutoff));
+        statement.setInt(3, limit);
+        try (ResultSet rs = statement.executeQuery()) {
+          while (rs.next()) {
+            rows.add(PrimitiveCallEntity.builder()
+                .requestAt(rs.getObject(1, LocalDateTime.class).toInstant(ZoneOffset.UTC))
+                .serviceIdentifier(rs.getString(2))
+                .tipoEvento(rs.getString(3))
+                .direction(rs.getString(4))
+                .psp(rs.getString(5))
+                .canale(rs.getString(6))
+                .stazione(rs.getString(7))
+                .build());
+          }
+        }
+      }
+      return rows;
+    });
+  }
+
   /** Delete at most {@code limit} stale work rows in one transaction, skipping rows locked by ingestion. */
   private int deleteStaleChunk(Instant stale, int limit) {
-    return QuarkusTransaction.joiningExisting().call(() -> {
+    return QuarkusTransaction.joiningExisting().timeout(transactionTimeoutSeconds()).call(() -> {
       if (!isPostgres()) {
         return em.createQuery("DELETE FROM PrimitiveCallEntity c WHERE c.createdAt <= :stale")
             .setParameter("stale", stale)
             .executeUpdate();
       }
-      return em.createNativeQuery("""
-          DELETE FROM observability.primitive_call
-          WHERE id IN (SELECT id FROM observability.primitive_call
-                       WHERE created_at <= :stale ORDER BY id LIMIT :limit
-                       FOR UPDATE SKIP LOCKED)
-          """)
-          .setParameter("stale", stale)
-          .setParameter("limit", limit)
-          .executeUpdate();
+      LocalTimeouts.apply(em, sweepLockTimeout, sweepStatementTimeout);
+      return em.unwrap(Session.class).doReturningWork(connection -> {
+        try (PreparedStatement statement = connection.prepareStatement("""
+            DELETE FROM observability.primitive_call
+            WHERE id IN (SELECT id FROM observability.primitive_call
+                         WHERE created_at <= ? ORDER BY id LIMIT ?
+                         FOR UPDATE SKIP LOCKED)
+            """)) {
+          statement.setObject(1, utc(stale));
+          statement.setInt(2, limit);
+          return statement.executeUpdate();
+        }
+      });
     });
+  }
+
+  private int transactionTimeoutSeconds() {
+    return (int) Math.max(1, sweepTransactionTimeout.toSeconds());
   }
 
   private void settle(PrimitiveCallEntity call, Map<Key, long[]> deltas) {
@@ -296,6 +398,7 @@ public class PrimitiveIngestionService {
   /** Apply each counter delta under a row lock or atomic upsert, then publish one outbox row. */
   private void flush(Map<Key, long[]> deltas, Instant now) {
     List<PrimitiveBucket> changes = new ArrayList<>();
+    List<Map.Entry<Key, long[]>> upserts = new ArrayList<>();
     for (Map.Entry<Key, long[]> e : deltas.entrySet()) {
       Key k = e.getKey();
       long[] d = e.getValue();
@@ -303,7 +406,7 @@ public class PrimitiveIngestionService {
         continue;
       }
       if (isPostgres()) {
-        upsertCounter(k, d);
+        upserts.add(e);
       } else {
         List<PrimitiveCountEntity> rows = em.createQuery(
                 "SELECT c FROM PrimitiveCountEntity c WHERE c.bucketStart = :b AND c.serviceIdentifier = :s"
@@ -329,39 +432,65 @@ public class PrimitiveIngestionService {
       changes.add(new PrimitiveBucket(k.bucket(), nullable(k.service()), k.primitive(), nullable(k.psp()),
           nullable(k.canale()), nullable(k.stazione()), d[0], d[1], d[2], PrimitiveDirection.parse(k.direction())));
     }
+    upsertCounters(upserts);
     writer.recordPrimitiveChanges(changes, now);
   }
 
   /**
-   * The upsert only touches {@code primitive_count}, which no pending entity change maps to, so it skips
-   * the auto-flush: otherwise every upsert would dirty-check the whole persistence context.
+   * One multi-row atomic upsert in {@link #KEY_ORDER} (PostgreSQL locks the rows in VALUES order, the
+   * same order every writer uses). It runs on the transaction's JDBC connection: it touches only
+   * {@code primitive_count}, which no entity change maps to, so neither an auto-flush of the persistence
+   * context nor Hibernate's bulk-operation cache invalidation is needed.
    */
-  private void upsertCounter(Key key, long[] delta) {
-    em.createNativeQuery("""
+  private void upsertCounters(List<Map.Entry<Key, long[]>> all) {
+    for (int from = 0; from < all.size(); from += UPSERT_BATCH) {
+      upsertBatch(all.subList(from, Math.min(all.size(), from + UPSERT_BATCH)));
+    }
+  }
+
+  private void upsertBatch(List<Map.Entry<Key, long[]>> upserts) {
+    StringBuilder sql = new StringBuilder("""
         INSERT INTO observability.primitive_count AS current
             (bucket_start, service_identifier, primitive, direction, psp, canale, stazione,
              requests, responses, warnings)
         VALUES
-            (:bucketStart, :serviceIdentifier, :primitive, :direction, :psp, :canale, :stazione,
-             :requests, :responses, :warnings)
+        """);
+    for (int i = 0; i < upserts.size(); i++) {
+      sql.append(i == 0 ? "" : ",").append("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    }
+    sql.append("""
+
         ON CONFLICT ON CONSTRAINT uk_primitive_count
         DO UPDATE SET
             requests = current.requests + EXCLUDED.requests,
             responses = current.responses + EXCLUDED.responses,
             warnings = current.warnings + EXCLUDED.warnings
-        """)
-        .setParameter("bucketStart", key.bucket())
-        .setParameter("serviceIdentifier", key.service())
-        .setParameter("primitive", key.primitive())
-        .setParameter("direction", key.direction())
-        .setParameter("psp", key.psp())
-        .setParameter("canale", key.canale())
-        .setParameter("stazione", key.stazione())
-        .setParameter("requests", delta[0])
-        .setParameter("responses", delta[1])
-        .setParameter("warnings", delta[2])
-        .setFlushMode(FlushModeType.COMMIT)
-        .executeUpdate();
+        """);
+    em.unwrap(Session.class).doWork(connection -> {
+      try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
+        int p = 1;
+        for (Map.Entry<Key, long[]> e : upserts) {
+          Key key = e.getKey();
+          long[] delta = e.getValue();
+          statement.setObject(p++, utc(key.bucket()));
+          statement.setString(p++, key.service());
+          statement.setString(p++, key.primitive());
+          statement.setString(p++, key.direction());
+          statement.setString(p++, key.psp());
+          statement.setString(p++, key.canale());
+          statement.setString(p++, key.stazione());
+          statement.setLong(p++, delta[0]);
+          statement.setLong(p++, delta[1]);
+          statement.setLong(p++, delta[2]);
+        }
+        statement.executeUpdate();
+      }
+    });
+  }
+
+  /** {@code timestamp} columns hold UTC wall-clock time, as Hibernate writes an {@link Instant}. */
+  private static LocalDateTime utc(Instant instant) {
+    return LocalDateTime.ofInstant(instant, ZoneOffset.UTC);
   }
 
   private boolean isPostgres() {

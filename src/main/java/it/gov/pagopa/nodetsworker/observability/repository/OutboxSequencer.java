@@ -74,6 +74,14 @@ public class OutboxSequencer {
   @ConfigProperty(name = "quarkus.datasource.observability.db-kind", defaultValue = "postgresql")
   String dbKind = "postgresql";
 
+  /** {@code SET LOCAL lock_timeout} of each chunk. */
+  @ConfigProperty(name = "observability.jobs.lock-timeout", defaultValue = "5s")
+  Duration jobLockTimeout = Duration.ofSeconds(5);
+
+  /** {@code SET LOCAL statement_timeout} of each chunk, below the JTA timeout. */
+  @ConfigProperty(name = "observability.jobs.statement-timeout", defaultValue = "20s")
+  Duration jobStatementTimeout = Duration.ofSeconds(20);
+
   /**
    * Sequence the committed backlog chunk by chunk, until it is drained, the {@code projection_meta}
    * lock is busy or the time budget is spent. Each chunk commits on its own (it joins the caller's
@@ -100,6 +108,9 @@ public class OutboxSequencer {
    */
   public int sequenceChunk(int limit) {
     return QuarkusTransaction.joiningExisting().call(() -> {
+      if (isPostgres()) {
+        LocalTimeouts.apply(em, jobLockTimeout, jobStatementTimeout);
+      }
       ProjectionMetaEntity meta = tryLockMeta();
       if (meta == null) {
         return 0;
