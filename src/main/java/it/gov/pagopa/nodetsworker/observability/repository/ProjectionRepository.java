@@ -5,7 +5,9 @@ import io.quarkus.narayana.jta.QuarkusTransaction;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainAttempt;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainPayment;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainRecipient;
+import it.gov.pagopa.nodetsworker.observability.domain.Filters;
 import it.gov.pagopa.nodetsworker.observability.domain.TimelineItem;
+import it.gov.pagopa.nodetsworker.observability.model.AttemptState;
 import it.gov.pagopa.nodetsworker.observability.model.TimestampBasis;
 import it.gov.pagopa.nodetsworker.observability.domain.PrimitiveBucket;
 import it.gov.pagopa.nodetsworker.observability.domain.PrimitiveDirection;
@@ -74,6 +76,14 @@ public class ProjectionRepository {
   @ConfigProperty(name = "observability.retention.delete-batch-size", defaultValue = "5000")
   int retentionDeleteBatchSize = 5000;
 
+  /** {@code SET LOCAL lock_timeout} of each retention transaction. */
+  @ConfigProperty(name = "observability.jobs.lock-timeout", defaultValue = "5s")
+  java.time.Duration jobLockTimeout = java.time.Duration.ofSeconds(5);
+
+  /** {@code SET LOCAL statement_timeout} of each retention transaction, below the JTA timeout. */
+  @ConfigProperty(name = "observability.jobs.statement-timeout", defaultValue = "20s")
+  java.time.Duration jobStatementTimeout = java.time.Duration.ofSeconds(20);
+
   @ConfigProperty(name = "quarkus.datasource.observability.db-kind", defaultValue = "postgresql")
   String dbKind = "postgresql";
 
@@ -82,13 +92,17 @@ public class ProjectionRepository {
   }
 
   /**
-   * Load the whole visible projection with one short transaction per keyset page, for the publisher's
-   * once-per-process baseline: after a downtime the projection may be too large to read within the JTA
+   * Load the payments with activity since {@code since} (same rule as {@link #loadActiveIn}) with one short
+   * transaction per keyset page, for the publisher's once-per-process baseline: holding the whole retained
+   * projection in memory exhausts the heap, and after a downtime the projection may be too large to read within the JTA
    * timeout of a single transaction. Changes committed meanwhile are carried by outbox rows not yet
    * published, which reload their payments over this baseline.
    */
-  public List<DomainPayment> loadBaseline() {
-    return scan("", Map.of());
+  public List<DomainPayment> loadBaseline(Instant since) {
+    StringBuilder where = new StringBuilder();
+    Map<String, Object> params = new LinkedHashMap<>();
+    appendActiveIn(where, params, since, null, true);
+    return scan(where.toString(), params);
   }
 
   /** Load the visible projection, optionally restricted to a single creditor. */
@@ -104,13 +118,19 @@ public class ProjectionRepository {
    * Load only the payments with activity in {@code [from, to)} (open on the right when {@code live}): a
    * non-ANOMALY transition of the payment, of an attempt or of a recipient, or an attempt start. It is the
    * same rule as {@link it.gov.pagopa.nodetsworker.observability.domain.ProjectionLogic#withinWindow}, so
-   * the windowed aggregates are identical to those computed over the whole projection.
+   * the windowed aggregates are identical to those computed over the whole projection. Each keyset page
+   * runs in its own short transaction unless the caller already has one.
    */
-  @Transactional
   public List<DomainPayment> loadActiveIn(String allowedPa, Instant from, Instant to, boolean live) {
     StringBuilder where = new StringBuilder();
     Map<String, Object> params = new LinkedHashMap<>();
     restrictToPa(where, params, allowedPa);
+    appendActiveIn(where, params, from, to, live);
+    return scan(where.toString(), params);
+  }
+
+  private static void appendActiveIn(StringBuilder where, Map<String, Object> params, Instant from, Instant to,
+      boolean live) {
     String upper = live ? "" : " AND %1$s < :to";
     where.append(" AND (p.id IN (SELECT t.payment.id FROM LogicalTransitionEntity t WHERE ")
         .append(transitionInWindow("t", upper))
@@ -126,7 +146,6 @@ public class ProjectionRepository {
     if (!live) {
       params.put("to", to);
     }
-    return scan(where.toString(), params);
   }
 
   /** Load the given payments (absent keys are simply missing from the result), sorted by key. */
@@ -148,6 +167,198 @@ public class ProjectionRepository {
     }
     out.sort(Comparator.comparing(DomainPayment::key));
     return out;
+  }
+
+  /** An attempt read with its whole payment graph. */
+  public record AttemptCandidate(String attemptId, DomainPayment payment) {
+  }
+
+  /**
+   * At most {@code limit} payments sorting after {@code after} by {@code (paFiscalCode, noticeNumber)},
+   * read in one short transaction and prefiltered in the database with the list filters and the optional
+   * {@code [from, to)} activity window (a superset of
+   * {@link it.gov.pagopa.nodetsworker.observability.domain.ProjectionLogic#selected} followed by
+   * {@code withinWindow}: the caller applies the exact selection).
+   */
+  @Transactional
+  public List<DomainPayment> paymentCandidates(String allowedPa, Filters filters, Instant from, Instant to,
+      boolean live, PaymentKey after, int limit) {
+    StringBuilder where = new StringBuilder();
+    Map<String, Object> params = new LinkedHashMap<>();
+    appendSelection(where, params, allowedPa, filters);
+    if (from != null) {
+      appendActiveIn(where, params, from, to, live);
+    }
+    if (after != null) {
+      where.append(" AND (p.paFiscalCode > :afterPa OR (p.paFiscalCode = :afterPa AND p.noticeNumber > :afterNotice))");
+      params.put("afterPa", after.paFiscalCode());
+      params.put("afterNotice", after.noticeNumber());
+    }
+    var query = em.createQuery(PAYMENT_COLUMNS + " WHERE 1 = 1" + where + " ORDER BY p.paFiscalCode, p.noticeNumber",
+        Object[].class).setMaxResults(limit);
+    params.forEach(query::setParameter);
+    return hydrate(query.getResultList());
+  }
+
+  /**
+   * At most {@code limit} attempts sorting after {@code afterAttemptId}, with their payment graphs, read in
+   * one short transaction: attempts matching the attempt filters, of payments matching the payment filters,
+   * with their own activity in the optional window (the caller applies the exact selection).
+   */
+  @Transactional
+  public List<AttemptCandidate> attemptCandidates(String allowedPa, Filters filters, Instant from, Instant to,
+      boolean live, String afterAttemptId, int limit) {
+    StringBuilder where = new StringBuilder();
+    Map<String, Object> params = new LinkedHashMap<>();
+    appendPaymentSelection(where, params, allowedPa, filters);
+    appendAttemptSelection(where, params, filters, "a");
+    if (from != null) {
+      String upper = live ? "" : " AND %1$s < :to";
+      where.append(" AND (a.attemptStartedAt >= :from").append(String.format(upper, "a.attemptStartedAt"))
+          .append(" OR a.id IN (SELECT t.attempt.id FROM AttemptTransitionEntity t WHERE ")
+          .append(transitionInWindow("t", upper)).append("))");
+      params.put("from", from);
+      params.put("anomaly", TimestampBasis.ANOMALY);
+      if (!live) {
+        params.put("to", to);
+      }
+    }
+    if (afterAttemptId != null) {
+      where.append(" AND a.attemptId > :afterAttempt");
+      params.put("afterAttempt", afterAttemptId);
+    }
+    var query = em.createQuery("SELECT a.attemptId, p.id FROM AttemptEntity a JOIN a.payment p WHERE 1 = 1"
+        + where + " ORDER BY a.attemptId", Object[].class).setMaxResults(limit);
+    params.forEach(query::setParameter);
+    List<Object[]> rows = query.getResultList();
+    Map<Long, DomainPayment> payments = byId(rows.stream().map(r -> (Long) r[1]).distinct().toList());
+    return rows.stream().map(r -> new AttemptCandidate((String) r[0], payments.get((Long) r[1]))).toList();
+  }
+
+  /** The creditors with at least one payment matching the filters, over the whole retention, sorted. */
+  @Transactional
+  public List<String> distinctCreditors(String allowedPa, Filters filters) {
+    StringBuilder where = new StringBuilder();
+    Map<String, Object> params = new LinkedHashMap<>();
+    appendSelection(where, params, allowedPa, filters);
+    var query = em.createQuery("SELECT DISTINCT p.paFiscalCode FROM PaymentEntity p WHERE 1 = 1" + where
+        + " ORDER BY p.paFiscalCode", String.class);
+    params.forEach(query::setParameter);
+    return query.getResultList();
+  }
+
+  /** The stations (null included) of the attempts matching the filters, over the whole retention. */
+  @Transactional
+  public List<String> distinctStations(String allowedPa, Filters filters) {
+    StringBuilder where = new StringBuilder();
+    Map<String, Object> params = new LinkedHashMap<>();
+    appendPaymentSelection(where, params, allowedPa, filters);
+    appendAttemptSelection(where, params, filters, "a");
+    var query = em.createQuery("SELECT DISTINCT a.stazione FROM AttemptEntity a JOIN a.payment p WHERE 1 = 1"
+        + where, String.class);
+    params.forEach(query::setParameter);
+    return query.getResultList();
+  }
+
+  /**
+   * The first payment, by id, with an attempt carrying {@code paymentToken} (indexed), optionally
+   * constrained to a creditor and a notice number.
+   */
+  @Transactional
+  public Optional<DomainPayment> findByPaymentToken(String paymentToken, String allowedPa, String paFiscalCode,
+      String noticeNumber) {
+    StringBuilder where = new StringBuilder(" AND a.paymentToken = :token");
+    Map<String, Object> params = new LinkedHashMap<>(Map.of("token", paymentToken));
+    restrictToPa(where, params, allowedPa);
+    equalTo(where, params, "p.paFiscalCode", "fPa", paFiscalCode);
+    equalTo(where, params, "p.noticeNumber", "fNotice", noticeNumber);
+    return firstPaymentOfAttempt(where.toString(), params);
+  }
+
+  /** The first payment, by id, with an attempt identified by {@code attemptId} (indexed). */
+  @Transactional
+  public Optional<DomainPayment> findByAttemptId(String attemptId, String allowedPa) {
+    StringBuilder where = new StringBuilder(" AND a.attemptId = :attemptId");
+    Map<String, Object> params = new LinkedHashMap<>(Map.of("attemptId", attemptId));
+    restrictToPa(where, params, allowedPa);
+    return firstPaymentOfAttempt(where.toString(), params);
+  }
+
+  private Optional<DomainPayment> firstPaymentOfAttempt(String where, Map<String, Object> params) {
+    var query = em.createQuery("SELECT p.id FROM AttemptEntity a JOIN a.payment p WHERE 1 = 1" + where
+        + " ORDER BY p.id", Long.class).setMaxResults(1);
+    params.forEach(query::setParameter);
+    return query.getResultList().stream().findFirst().map(id -> byId(List.of(id)).get(id));
+  }
+
+  private Map<Long, DomainPayment> byId(List<Long> ids) {
+    Map<Long, DomainPayment> out = new HashMap<>();
+    if (ids.isEmpty()) {
+      return out;
+    }
+    List<Object[]> rows = em.createQuery(PAYMENT_COLUMNS + " WHERE p.id IN :ids ORDER BY p.id", Object[].class)
+        .setParameter("ids", ids).getResultList();
+    List<DomainPayment> payments = hydrate(rows);
+    for (int i = 0; i < rows.size(); i++) {
+      out.put((Long) rows.get(i)[0], payments.get(i));
+    }
+    return out;
+  }
+
+  /** The payment filters and, when an attempt filter is active, the existence of a matching attempt. */
+  private static void appendSelection(StringBuilder where, Map<String, Object> params, String allowedPa,
+      Filters filters) {
+    appendPaymentSelection(where, params, allowedPa, filters);
+    StringBuilder attempt = new StringBuilder();
+    appendAttemptSelection(attempt, params, filters, "ax");
+    if (!attempt.isEmpty()) {
+      where.append(" AND EXISTS (SELECT 1 FROM AttemptEntity ax WHERE ax.payment.id = p.id").append(attempt)
+          .append(')');
+    }
+  }
+
+  private static void appendPaymentSelection(StringBuilder where, Map<String, Object> params, String allowedPa,
+      Filters filters) {
+    restrictToPa(where, params, allowedPa);
+    equalTo(where, params, "p.paFiscalCode", "fPa", filters.getPaFiscalCode());
+    equalTo(where, params, "p.noticeNumber", "fNotice", filters.getNoticeNumber());
+    equalTo(where, params, "p.currentState", "fLogical", filters.getLogicalState());
+    if (filters.wantsAnomaliesOnly()) {
+      where.append(" AND (EXISTS (SELECT 1 FROM LogicalTransitionEntity tl WHERE tl.payment.id = p.id")
+          .append(" AND tl.timestampBasis = :anomalyBasis)")
+          .append(" OR EXISTS (SELECT 1 FROM AttemptTransitionEntity tt WHERE tt.attempt.payment.id = p.id")
+          .append(" AND tt.timestampBasis = :anomalyBasis)")
+          .append(" OR EXISTS (SELECT 1 FROM RecipientTransitionEntity tr WHERE tr.recipient.payment.id = p.id")
+          .append(" AND tr.timestampBasis = :anomalyBasis))");
+      params.put("anomalyBasis", TimestampBasis.ANOMALY);
+    }
+  }
+
+  private static void appendAttemptSelection(StringBuilder where, Map<String, Object> params, Filters filters,
+      String alias) {
+    equalTo(where, params, alias + ".currentState", "fAttemptState", filters.getAttemptState());
+    equalTo(where, params, alias + ".serviceIdentifier", "fService", filters.getServiceIdentifier());
+    equalTo(where, params, alias + ".psp", "fPsp", filters.getPsp());
+    equalTo(where, params, alias + ".canale", "fCanale", filters.getCanale());
+    equalTo(where, params, alias + ".stazione", "fStazione", filters.getStazione());
+    if (filters.wantsUnresolvedOnly()) {
+      where.append(" AND ").append(alias).append(".currentState IN :fWarning");
+      params.put("fWarning", AttemptState.WARNING);
+    }
+  }
+
+  /** {@code column = value}, or {@code column IS NULL} for {@link Filters#UNKNOWN}; nothing without a value. */
+  private static void equalTo(StringBuilder where, Map<String, Object> params, String column, String param,
+      String value) {
+    if (value == null) {
+      return;
+    }
+    if (Filters.UNKNOWN.equals(value)) {
+      where.append(" AND ").append(column).append(" IS NULL");
+    } else {
+      where.append(" AND ").append(column).append(" = :").append(param);
+      params.put(param, value);
+    }
   }
 
   private static void restrictToPa(StringBuilder where, Map<String, Object> params, String allowedPa) {
@@ -562,7 +773,10 @@ public class ProjectionRepository {
     int removed = 0;
     for (int start = 0; start < candidates.size(); start += pageSize) {
       List<Long> page = candidates.subList(start, Math.min(candidates.size(), start + pageSize));
-      removed += QuarkusTransaction.joiningExisting().call(() -> sweepPayments(page, now));
+      removed += QuarkusTransaction.joiningExisting().call(() -> {
+        jobTimeouts();
+        return sweepPayments(page, now);
+      });
     }
     deleteInBatches("InboxEntity i WHERE i.expiresAt <= :t", "ingestion_inbox",
         "expires_at <= :t", "expires_at", now);
@@ -591,9 +805,19 @@ public class ProjectionRepository {
         + table + " WHERE " + where + (orderBy == null ? "" : " ORDER BY " + orderBy) + " LIMIT :limit)";
     int deleted;
     do {
-      deleted = QuarkusTransaction.joiningExisting().call(() -> em.createNativeQuery(sql)
-          .setParameter("t", t).setParameter("limit", retentionDeleteBatchSize).executeUpdate());
+      deleted = QuarkusTransaction.joiningExisting().call(() -> {
+        jobTimeouts();
+        return em.createNativeQuery(sql)
+            .setParameter("t", t).setParameter("limit", retentionDeleteBatchSize).executeUpdate();
+      });
     } while (deleted == retentionDeleteBatchSize);
+  }
+
+  /** Bounded lock and statement waits for one retention transaction (PostgreSQL only). */
+  private void jobTimeouts() {
+    if (isPostgres()) {
+      LocalTimeouts.apply(em, jobLockTimeout, jobStatementTimeout);
+    }
   }
 
   /** Ids, in ascending order, of the payments that may have retention work. */

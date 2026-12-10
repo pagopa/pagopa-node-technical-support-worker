@@ -40,6 +40,7 @@ public class SseHub {
 
   private volatile Sse sse;
   private volatile List<DomainPayment> lastSnapshot;
+  private volatile Instant coverage;
 
   @Inject
   ObservabilityConfig config;
@@ -56,6 +57,39 @@ public class SseHub {
 
   public void setLastSnapshot(List<DomainPayment> snapshot) {
     this.lastSnapshot = snapshot;
+  }
+
+  /**
+   * Earliest instant from which {@link #lastSnapshot()} holds every payment with activity, or {@code null}
+   * when the snapshot is unbounded. It only moves forward, so a window starting at or after the current
+   * coverage was covered by every snapshot kept in the replay history too.
+   */
+  public Instant coverage() {
+    return coverage;
+  }
+
+  public void setCoverage(Instant coverage) {
+    this.coverage = coverage;
+  }
+
+  /** Earliest window start among the covered aggregate subscribers: the snapshot must keep covering it. */
+  public synchronized Instant earliestCoveredAggregateFrom() {
+    Instant earliest = null;
+    for (SseClient client : clients) {
+      if (isAggregate(client) && covers(client) && (earliest == null || client.from().isBefore(earliest))) {
+        earliest = client.from();
+      }
+    }
+    return earliest;
+  }
+
+  private boolean isAggregate(SseClient client) {
+    return !client.isPayment() && !isPaymentList(client);
+  }
+
+  private boolean covers(SseClient client) {
+    Instant covered = coverage;
+    return covered == null || (client.from() != null && !client.from().isBefore(covered));
   }
 
   public void register(SseClient client) {
@@ -186,6 +220,10 @@ public class SseHub {
         }
       }
       return events;
+    }
+    if (!covers(client)) {
+      // The bounded snapshot lacks the older payments this window counts: a delta would be wrong.
+      return List.of();
     }
     List<DomainPayment> before = ProjectionLogic.selected(entry.before(), client.filters(), client.caller().allowedPa());
     List<DomainPayment> after = ProjectionLogic.selected(entry.after(), client.filters(), client.caller().allowedPa());

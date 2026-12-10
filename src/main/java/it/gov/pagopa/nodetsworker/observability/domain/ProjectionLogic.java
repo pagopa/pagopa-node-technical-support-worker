@@ -48,6 +48,24 @@ public final class ProjectionLogic {
         && inWindow(t.getTransitionAt(), from, to, live));
   }
 
+  /** Whether the payment, one of its attempts or one of its recipients had activity at or after {@code since}. */
+  public static boolean activeSince(DomainPayment payment, Instant since) {
+    if (hasActivity(payment.getTimeline(), since, null, true)) {
+      return true;
+    }
+    for (DomainAttempt a : payment.getAttempts()) {
+      if (inWindow(a.getAttemptStartedAt(), since, null, true) || hasActivity(a.getTimeline(), since, null, true)) {
+        return true;
+      }
+    }
+    for (DomainRecipient r : payment.getRecipients()) {
+      if (hasActivity(r.getTimeline(), since, null, true)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Restrict the projection to the entities that had activity in {@code [from, to)} (open on the right
    * when {@code live}): at least one dated transition, or for an attempt its start. A payment is kept when

@@ -11,10 +11,13 @@ import jakarta.persistence.EntityManager;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import it.gov.pagopa.nodetsworker.observability.repository.LocalTimeouts;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.regex.Pattern;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 /**
@@ -50,6 +53,17 @@ public class ReIngestionService {
   @Inject
   it.gov.pagopa.nodetsworker.observability.service.ObservabilityConfig config;
 
+  /**
+   * Longest wait for a row lock (a primitive call held by the sweep, a hot counter, a payment) before
+   * the attempt rolls back and {@link TransactionRetry} retries it: an ingestion transaction never holds
+   * its connection and its own locks until the JTA timeout.
+   */
+  @ConfigProperty(name = "observability.ingestion.lock-timeout", defaultValue = "2s")
+  Duration lockTimeout = Duration.ofSeconds(2);
+
+  @ConfigProperty(name = "quarkus.datasource.observability.db-kind", defaultValue = "postgresql")
+  String observabilityDbKind;
+
   /** The processing result, mirrored onto the inbox outcome. */
   public enum Outcome {
     APPLIED,
@@ -68,6 +82,9 @@ public class ReIngestionService {
   }
 
   private Outcome ingestInTransaction(ReMessage msg) {
+    if ("postgresql".equalsIgnoreCase(observabilityDbKind)) {
+      LocalTimeouts.apply(em, lockTimeout, null);
+    }
     // 1. Admission filter — non-admitted messages leave no trace.
     Admitted admitted = AdmissionFilter.admit(msg);
     if (admitted == null) {

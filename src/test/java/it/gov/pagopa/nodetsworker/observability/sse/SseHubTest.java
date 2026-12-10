@@ -569,6 +569,48 @@ class SseHubTest {
         paymentChange(SECOND_NOTICE, "suppressed", true)), null);
   }
 
+  @Test
+  void aggregateWindowsOlderThanTheSnapshotCoverageGetNoDeltaWhileCoveredOnesDo() {
+    Instant start = Instant.parse("2026-10-20T10:00:00Z");
+    hub.setCoverage(start);
+    DomainPayment payment = DomainPayment.builder().paFiscalCode(PA).noticeNumber(FIRST_NOTICE)
+        .timeline(List.of(new TimelineItem("PAYING", start.plusSeconds(1), TimestampBasis.SOURCE_EVENT, "t")))
+        .build();
+    SseClient covered = new SseClient("covered", caller, Map.of("scope", "overview"), start, start.plusSeconds(60));
+    SseClient uncovered = new SseClient("uncovered", caller, Map.of("scope", "overview"),
+        start.minusSeconds(3600), start.plusSeconds(60));
+    hub.register(covered);
+    hub.register(uncovered);
+    List<OutboundSseEvent> coveredEvents = new ArrayList<>();
+    List<OutboundSseEvent> uncoveredEvents = new ArrayList<>();
+    covered.processor().subscribe().with(coveredEvents::add);
+    uncovered.processor().subscribe().with(uncoveredEvents::add);
+
+    hub.publish(new HistoryEntry(1, 2, start, List.of(), List.of(payment), List.of(), null));
+
+    assertEquals(1, coveredEvents.size());
+    assertEquals("aggregate.delta", coveredEvents.get(0).getName());
+    assertTrue(uncoveredEvents.isEmpty(), "the snapshot cannot tell what an uncovered window already counted");
+  }
+
+  @Test
+  void theEarliestCoveredAggregateWindowPinsTheSnapshot() {
+    Instant start = Instant.parse("2026-10-20T10:00:00Z");
+    hub.setCoverage(start);
+    hub.register(new SseClient("payment", caller,
+        Map.of("scope", "payment", "paFiscalCode", PA, "noticeNumber", FIRST_NOTICE), null, null));
+    hub.register(new SseClient("uncovered", caller, Map.of("scope", "overview"),
+        start.minusSeconds(10), start.plusSeconds(60)));
+    assertEquals(null, hub.earliestCoveredAggregateFrom());
+
+    hub.register(new SseClient("late", caller, Map.of("scope", "overview"),
+        start.plusSeconds(30), start.plusSeconds(60)));
+    hub.register(new SseClient("early", caller, Map.of("scope", "creditor", "paFiscalCode", PA),
+        start.plusSeconds(10), start.plusSeconds(60)));
+
+    assertEquals(start.plusSeconds(10), hub.earliestCoveredAggregateFrom());
+  }
+
   private HistoryEntry singlePaymentEntry(long sequence) {
     return new HistoryEntry(sequence, sequence, Instant.now(), List.of(), List.of(), List.of(
         new HistoryEntry.PaymentChange(PA, FIRST_NOTICE, sequence,

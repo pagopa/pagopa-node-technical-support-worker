@@ -47,7 +47,7 @@ microservice-chart: &microservice-chart
     capabilities:
       drop:
         - all
-  resources:
+  resources: &resources
     requests:
       memory: "300Mi"
       cpu: "200m"
@@ -173,6 +173,16 @@ node-technical-support:
 nodo-observability:
   !!merge <<: *microservice-chart
   fullnameOverride: "nodo-observability"
+  # The in-memory SSE projection and the Event Hubs catch-up need more heap than the shared defaults:
+  # under 768Mi the JVM thrashed in GC until the health probes timed out.
+  resources:
+    !!merge <<: *resources
+    requests:
+      memory: "768Mi"
+      cpu: "200m"
+    limits:
+      memory: "1536Mi"
+      cpu: "400m"
   ingress:
     !!merge <<: *ingress
     path: /pagopa-nodo-observability-service/(.*)
@@ -185,6 +195,7 @@ nodo-observability:
     OBSERVABILITY_DATASOURCE_ENABLED: "true"
     OBSERVABILITY_RE_DIAGNOSTICS_ENABLED: "true"
     OBSERVABILITY_RE_INGESTION: "true"
+    JAVA_MAX_MEM_RATIO: "70"
     QUARKUS_DATASOURCE_METRICS_ENABLED: "true"
   envSecret:
     !!merge <<: *envSecret

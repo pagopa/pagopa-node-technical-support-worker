@@ -16,6 +16,7 @@ import it.gov.pagopa.nodetsworker.observability.repository.OutboxSequencer;
 import it.gov.pagopa.nodetsworker.observability.repository.ProjectionRepository;
 import it.gov.pagopa.nodetsworker.observability.repository.models.OutboxEntity;
 import it.gov.pagopa.nodetsworker.observability.service.FreshnessService;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -59,6 +60,93 @@ class OutboxPublisherTest {
         .paFiscalCode("90000000001").noticeNumber(notice).paymentChanges("{}").createdAt(Instant.now()).build();
   }
 
+  private static final Instant NOW = Instant.parse("2026-12-10T12:00:00Z");
+
+  private static DomainPayment startedAt(String notice, Instant start) {
+    return DomainPayment.builder().paFiscalCode("90000000001").noticeNumber(notice).projectionRevision(1L)
+        .attempts(new ArrayList<>(List.of(DomainAttempt.builder().attemptId(notice + "-a")
+            .attemptStartedAt(start).build())))
+        .build();
+  }
+
+  @Test
+  void firstTickLoadsOnlyThePaymentsActiveWithinTheSnapshotHorizon() {
+    OutboxPublisher publisher = mockedPublisher();
+    publisher.clock = () -> NOW;
+    publisher.snapshotHorizon = Duration.ofMinutes(60);
+    List<DomainPayment> recent = List.of(startedAt("1", NOW.minusSeconds(60)));
+    when(publisher.hub.lastSnapshot()).thenReturn(null);
+    when(publisher.repository.unpublishedOutbox(anyInt())).thenReturn(List.of());
+    when(publisher.repository.loadBaseline(NOW.minus(Duration.ofMinutes(60)))).thenReturn(recent);
+
+    publisher.poll();
+
+    verify(publisher.repository).loadBaseline(NOW.minus(Duration.ofMinutes(60)));
+    verify(publisher.hub).setCoverage(NOW.minus(Duration.ofMinutes(60)));
+    verify(publisher.hub).setLastSnapshot(recent);
+  }
+
+  @Test
+  void theSnapshotForgetsPaymentsWhoseActivityLeftTheSlidingHorizon() {
+    OutboxPublisher publisher = mockedPublisher();
+    publisher.clock = () -> NOW;
+    publisher.snapshotHorizon = Duration.ofMinutes(60);
+    DomainPayment old = startedAt("OLD", NOW.minus(Duration.ofMinutes(90)));
+    DomainPayment recent = startedAt("NEW", NOW.minus(Duration.ofMinutes(10)));
+    when(publisher.hub.lastSnapshot()).thenReturn(List.of(old, recent));
+    when(publisher.hub.coverage()).thenReturn(NOW.minus(Duration.ofMinutes(120)));
+    when(publisher.repository.unpublishedOutbox(anyInt())).thenReturn(List.of());
+
+    publisher.poll();
+
+    verify(publisher.hub).setLastSnapshot(List.of(recent));
+    verify(publisher.hub).setCoverage(NOW.minus(Duration.ofMinutes(60)));
+    verify(publisher.repository, never()).loadBaseline(any());
+  }
+
+  @Test
+  void aSubscribedWindowKeepsThePaymentsItStillCounts() {
+    OutboxPublisher publisher = mockedPublisher();
+    publisher.clock = () -> NOW;
+    publisher.snapshotHorizon = Duration.ofMinutes(60);
+    DomainPayment pinned = startedAt("PINNED", NOW.minus(Duration.ofMinutes(90)));
+    DomainPayment gone = startedAt("GONE", NOW.minus(Duration.ofMinutes(110)));
+    when(publisher.hub.lastSnapshot()).thenReturn(List.of(gone, pinned));
+    when(publisher.hub.coverage()).thenReturn(NOW.minus(Duration.ofMinutes(120)));
+    when(publisher.hub.earliestCoveredAggregateFrom()).thenReturn(NOW.minus(Duration.ofMinutes(100)));
+    when(publisher.repository.unpublishedOutbox(anyInt())).thenReturn(List.of());
+
+    publisher.poll();
+
+    verify(publisher.hub).setLastSnapshot(List.of(pinned));
+    verify(publisher.hub).setCoverage(NOW.minus(Duration.ofMinutes(100)));
+  }
+
+  @Test
+  @TestTransaction
+  void theBaselineReadsOnlyPaymentsWithActivitySinceTheGivenInstant() {
+    String pa = "90000000071";
+    ReMessage event = new ReMessage();
+    event.setEsito("CAMBIO_STATO");
+    event.setStatus("receipt_recipient_NOTICE_SENT");
+    event.setIdDominio(pa);
+    event.setInfo("stazione_recipient=baseline-station");
+    event.setTipoEvento("actualSend");
+    event.setNoticeNumber("990000000000000071");
+    event.setUniqueId("baseline-old");
+    event.setDataOraEvento("2026-09-01T10:00:00.000");
+    ingestion.ingest(event);
+    event.setNoticeNumber("990000000000000072");
+    event.setUniqueId("baseline-new");
+    event.setDataOraEvento("2026-10-20T10:00:00.000");
+    ingestion.ingest(event);
+
+    List<String> notices = repository.loadBaseline(Instant.parse("2026-10-01T00:00:00Z")).stream()
+        .filter(p -> pa.equals(p.getPaFiscalCode())).map(DomainPayment::getNoticeNumber).toList();
+
+    assertEquals(List.of("990000000000000072"), notices);
+  }
+
   @Test
   void idleTickDoesNotReloadTheProjection() {
     OutboxPublisher publisher = mockedPublisher();
@@ -68,7 +156,7 @@ class OutboxPublisherTest {
     publisher.poll();
 
     verify(publisher.repository).unpublishedOutbox(OutboxPublisher.DEFAULT_BATCH_SIZE);
-    verify(publisher.repository, never()).loadBaseline();
+    verify(publisher.repository, never()).loadBaseline(any());
     verify(publisher.repository, never()).loadByKeys(any());
     verify(publisher.hub, never()).publish(any());
   }
@@ -79,11 +167,11 @@ class OutboxPublisherTest {
     List<DomainPayment> all = List.of(payment("1", 1, "secret"));
     when(publisher.hub.lastSnapshot()).thenReturn(null);
     when(publisher.repository.unpublishedOutbox(anyInt())).thenReturn(List.of());
-    when(publisher.repository.loadBaseline()).thenReturn(all);
+    when(publisher.repository.loadBaseline(any())).thenReturn(all);
 
     publisher.poll();
 
-    verify(publisher.repository, times(1)).loadBaseline();
+    verify(publisher.repository, times(1)).loadBaseline(any());
     verify(publisher.hub).setLastSnapshot(all);
     assertNull(all.get(0).getAttempts().get(0).getPaymentToken(), "snapshots never keep raw tokens");
   }
@@ -107,7 +195,7 @@ class OutboxPublisherTest {
 
     publisher.poll();
 
-    verify(publisher.repository, never()).loadBaseline();
+    verify(publisher.repository, never()).loadBaseline(any());
     verify(publisher.repository).loadByKeys(List.of(
         new ProjectionRepository.PaymentKey("90000000001", "B"),
         new ProjectionRepository.PaymentKey("90000000001", "C"),
@@ -171,7 +259,7 @@ class OutboxPublisherTest {
     publisher.hub = mock(SseHub.class);
     publisher.freshnessService = mock(FreshnessService.class);
     publisher.objectMapper = new ObjectMapper();
-    when(publisher.repository.loadBaseline()).thenReturn(List.of());
+    when(publisher.repository.loadBaseline(any())).thenReturn(List.of());
     when(publisher.repository.unpublishedOutbox(anyInt())).thenReturn(List.of(
         OutboxEntity.builder().id(1L).sequenceNo(10L).aggregateRevision(7L).paymentRevision(5L)
             .paFiscalCode("90000000009").noticeNumber("990000000000000001")

@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -174,6 +175,127 @@ class BoundedMaintenancePostgresTest {
     } finally {
       executor.shutdownNow();
     }
+  }
+
+  @Test
+  void aSweepBlockedOnACounterReleasesTheCallsItLockedSoIngestionProceeds() throws Exception {
+    insertCall("BOUNDED-A", "PSP-A");
+    insertCall("BOUNDED-B", "PSP-B");
+    QuarkusTransaction.requiringNew().run(() -> em.createNativeQuery(
+            "INSERT INTO observability.primitive_count (bucket_start, service_identifier, primitive, direction,"
+                + " psp, canale, stazione, requests, responses, warnings)"
+                + " VALUES (:b, :s, 'activatePaymentNotice', 'UNKNOWN', 'PSP-A', 'CH', 'ST', 1, 0, 0)")
+        .setParameter("b", T0).setParameter("s", SVC).executeUpdate());
+    CountDownLatch locked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(3);
+    try {
+      // A concurrent writer holds the hot counter of call A, the first key the sweep upserts.
+      Future<?> holder = executor.submit(() -> QuarkusTransaction.requiringNew().run(() -> {
+        em.createNativeQuery("SELECT id FROM observability.primitive_count WHERE service_identifier = :s"
+            + " AND psp = 'PSP-A' FOR UPDATE").setParameter("s", SVC).getResultList();
+        locked.countDown();
+        awaitQuietly(release, 60);
+      }));
+      assertTrue(locked.await(10, TimeUnit.SECONDS));
+      Future<Integer> sweep = executor.submit(() -> primitives.sweep(NOW));
+      Thread.sleep(300);
+
+      Future<ReIngestionService.Outcome> ingest = executor.submit(() -> ingestion.ingest(response("BOUNDED-B")));
+      assertEquals(ReIngestionService.Outcome.APPLIED, ingest.get(8, TimeUnit.SECONDS),
+          "the sweep must give up the call locks instead of holding them while it waits for a counter");
+      sweep.get(10, TimeUnit.SECONDS);
+
+      release.countDown();
+      holder.get(10, TimeUnit.SECONDS);
+      primitives.sweep(NOW);
+      assertEquals(1L, count("SELECT COALESCE(SUM(warnings), 0) FROM observability.primitive_count"
+          + " WHERE service_identifier = '" + SVC + "'"), "call A is flagged once by a later run");
+      assertEquals(1L, count("SELECT COALESCE(SUM(responses), 0) FROM observability.primitive_count"
+          + " WHERE service_identifier = '" + SVC + "' AND psp = 'PSP-B'"));
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void ingestionGivesUpOnALockedCallInsteadOfWaitingForTheTransactionTimeout() throws Exception {
+    List<Long> ids = insertCall("BOUNDED-B", "PSP-B");
+    CountDownLatch locked = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<?> holder = executor.submit(() -> QuarkusTransaction.requiringNew().run(() -> {
+        em.find(PrimitiveCallEntity.class, ids.get(0), LockModeType.PESSIMISTIC_WRITE);
+        locked.countDown();
+        awaitQuietly(release, 60);
+      }));
+      assertTrue(locked.await(10, TimeUnit.SECONDS));
+
+      Future<ReIngestionService.Outcome> ingest = executor.submit(() -> ingestion.ingest(response("BOUNDED-B")));
+      ExecutionException failure = assertThrows(ExecutionException.class, () -> ingest.get(25, TimeUnit.SECONDS),
+          "each ingestion attempt must stop waiting after the lock timeout");
+      assertTrue(TransactionRetry.isTransient(failure.getCause()), "a lock timeout is reported as transient");
+      assertEquals(0L, count("SELECT COUNT(*) FROM observability.ingestion_inbox"
+          + " WHERE unique_id = 'BOUNDED-RESP-BOUNDED-B'"), "the rolled back event leaves no inbox claim");
+
+      release.countDown();
+      holder.get(10, TimeUnit.SECONDS);
+    } finally {
+      release.countDown();
+      executor.shutdownNow();
+    }
+  }
+
+  @Test
+  void theOverdueScanUsesAPartialIndexWithMillionsOfUnflaggedRows() {
+    QuarkusTransaction.requiringNew().run(() -> {
+      // Downtime backlog: response-only rows never become overdue but stay unflagged until the TTL.
+      em.createNativeQuery("INSERT INTO observability.primitive_call (session_id, tipo_evento, response_at,"
+              + " service_identifier, psp, canale, stazione, warned, created_at)"
+              + " SELECT 'BOUNDED-R' || g, 'activatePaymentNotice', :t, :s, 'PSP', 'CH', 'ST', false, :t"
+              + " FROM generate_series(1, 200000) g")
+          .setParameter("t", T0).setParameter("s", SVC).executeUpdate();
+      em.createNativeQuery("INSERT INTO observability.primitive_call (session_id, tipo_evento, request_at,"
+              + " service_identifier, psp, canale, stazione, warned, created_at)"
+              + " SELECT 'BOUNDED-Q' || g, 'activatePaymentNotice', :t, :s, 'PSP', 'CH', 'ST', g % 2 = 0, :t"
+              + " FROM generate_series(1, 2000) g")
+          .setParameter("t", T0).setParameter("s", SVC).executeUpdate();
+    });
+    QuarkusTransaction.requiringNew().run(() ->
+        em.createNativeQuery("ANALYZE observability.primitive_call").executeUpdate());
+
+    String plan = QuarkusTransaction.requiringNew().call(() -> {
+      @SuppressWarnings("unchecked")
+      List<Object> rows = em.createNativeQuery("EXPLAIN SELECT id FROM observability.primitive_call"
+              + " WHERE warned = false AND request_at IS NOT NULL AND response_at IS NULL"
+              + " AND request_at <= :c AND created_at <= :c ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED")
+          .setParameter("c", NOW).getResultList();
+      return String.join("\n", rows.stream().map(String::valueOf).toList());
+    });
+
+    assertTrue(plan.contains("idx_primitive_call_overdue"), plan);
+  }
+
+  private static void awaitQuietly(CountDownLatch latch, int seconds) {
+    try {
+      latch.await(seconds, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  private List<Long> insertCall(String session, String psp) {
+    return QuarkusTransaction.requiringNew().call(() -> {
+      PrimitiveCallEntity call = PrimitiveCallEntity.builder()
+          .sessionId(session).tipoEvento("activatePaymentNotice").requestAt(T0)
+          .serviceIdentifier(SVC).direction("UNKNOWN").psp(psp).canale("CH").stazione("ST")
+          .paFiscalCode("77777777777").warned(false).createdAt(T0).build();
+      em.persist(call);
+      em.flush();
+      return List.of(call.getId());
+    });
   }
 
   private static ReMessage response(String session) {
