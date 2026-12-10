@@ -26,9 +26,10 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * In-memory SSE fan-out and bounded replay store (100 events / 5 minutes), mirroring the publisher
- * semantics of {@code mocks/server.mjs}: aggregate deltas are recomputed per subscriber from the
- * stored before/after snapshots; payment deltas are forwarded; cursors are opaque and stable across
- * replays. The shared cross-instance channel of production is not simulated.
+ * semantics of {@code mocks/server.mjs}: aggregate deltas are derived per subscriber window from the
+ * before/after states of the changed payments only (aggregates are additive, so no projection snapshot is
+ * held and windows of any width get exact deltas); payment deltas are forwarded; cursors are opaque and
+ * stable across replays. The shared cross-instance channel of production is not simulated.
  */
 @ApplicationScoped
 public class SseHub {
@@ -39,8 +40,6 @@ public class SseHub {
   private final Map<String, ReplayCursor> replayCursors = new ConcurrentHashMap<>();
 
   private volatile Sse sse;
-  private volatile List<DomainPayment> lastSnapshot;
-  private volatile Instant coverage;
 
   @Inject
   ObservabilityConfig config;
@@ -51,45 +50,21 @@ public class SseHub {
     }
   }
 
-  public List<DomainPayment> lastSnapshot() {
-    return lastSnapshot;
-  }
-
-  public void setLastSnapshot(List<DomainPayment> snapshot) {
-    this.lastSnapshot = snapshot;
-  }
-
-  /**
-   * Earliest instant from which {@link #lastSnapshot()} holds every payment with activity, or {@code null}
-   * when the snapshot is unbounded. It only moves forward, so a window starting at or after the current
-   * coverage was covered by every snapshot kept in the replay history too.
-   */
-  public Instant coverage() {
-    return coverage;
-  }
-
-  public void setCoverage(Instant coverage) {
-    this.coverage = coverage;
-  }
-
-  /** Earliest window start among the covered aggregate subscribers: the snapshot must keep covering it. */
-  public synchronized Instant earliestCoveredAggregateFrom() {
-    Instant earliest = null;
-    for (SseClient client : clients) {
-      if (isAggregate(client) && covers(client) && (earliest == null || client.from().isBefore(earliest))) {
-        earliest = client.from();
-      }
-    }
-    return earliest;
-  }
-
   private boolean isAggregate(SseClient client) {
     return !client.isPayment() && !isPaymentList(client);
   }
 
-  private boolean covers(SseClient client) {
-    Instant covered = coverage;
-    return covered == null || (client.from() != null && !client.from().isBefore(covered));
+  /**
+   * End every aggregate stream: their counters missed a change, so each client reconnects without a cursor
+   * and reloads its snapshot. Payment streams are unaffected.
+   */
+  public synchronized void closeAggregateStreams() {
+    for (SseClient client : List.copyOf(clients)) {
+      if (isAggregate(client)) {
+        clients.remove(client);
+        client.requireResync();
+      }
+    }
   }
 
   public void register(SseClient client) {
@@ -171,7 +146,7 @@ public class SseHub {
     ready.put("scope", client.scope());
     long latestHistoryRevision = history.isEmpty() ? 0L : history.peekLast().revision();
     ready.put("projectionRevision", Math.max(suppliedRevision, latestHistoryRevision));
-    if (!client.isPayment() && !isPaymentList(client)) {
+    if (isAggregate(client)) {
       ready.put("window", window(client));
     }
     events.add(buildAndTrack(client, currentSequence(), Integer.MAX_VALUE, "ready", ready));
@@ -183,8 +158,14 @@ public class SseHub {
   public synchronized void publish(HistoryEntry entry) {
     history.addLast(entry);
     pruneReplay();
+    // Subscribers sharing caller visibility, scope and window share the same aggregate delta.
+    Map<String, List<Map<String, Object>>> aggregateData = new java.util.HashMap<>();
     for (SseClient client : clients) {
-      List<Map<String, Object>> dataItems = eventData(client, entry);
+      List<Map<String, Object>> dataItems = isAggregate(client)
+          ? aggregateData.computeIfAbsent(
+              client.caller().allowedPa() + "|" + new java.util.TreeMap<>(client.scope()) + "|" + windowKey(client),
+              ignored -> eventData(client, entry))
+          : eventData(client, entry);
       for (int ordinal = 0; ordinal < dataItems.size(); ordinal++) {
         Map<String, Object> data = dataItems.get(ordinal);
         client.emit(buildAndTrack(client, entry.sequence(), ordinal, (String) data.get("type"), data));
@@ -221,10 +202,6 @@ public class SseHub {
       }
       return events;
     }
-    if (!covers(client)) {
-      // The bounded snapshot lacks the older payments this window counts: a delta would be wrong.
-      return List.of();
-    }
     List<DomainPayment> before = ProjectionLogic.selected(entry.before(), client.filters(), client.caller().allowedPa());
     List<DomainPayment> after = ProjectionLogic.selected(entry.after(), client.filters(), client.caller().allowedPa());
     AggregateDto aggBefore = AggregationService.aggregate(before, client.from(), client.to(), entry.createdAt(), entry.revision(),
@@ -235,7 +212,7 @@ public class SseHub {
     data.put("type", "aggregate.delta");
     data.put("scope", client.scope());
     data.put("projectionRevision", entry.revision());
-    Map<String, Object> changes = AggregateDeltaBuilder.changes(aggBefore, aggAfter);
+    Map<String, Object> changes = AggregateDeltaBuilder.additiveChanges(aggBefore, aggAfter);
     // Primitive counters exist only on the overview; other aggregate scopes carry an empty array.
     changes.put("primitives", "overview".equals(client.scopeType())
         ? PrimitiveLogic.rows(entry.primitiveChanges(), client.filters(), client.from(), client.to(),

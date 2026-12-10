@@ -91,19 +91,6 @@ public class ProjectionRepository {
     return "postgresql".equalsIgnoreCase(dbKind);
   }
 
-  /**
-   * Load the payments with activity since {@code since} (same rule as {@link #loadActiveIn}) with one short
-   * transaction per keyset page, for the publisher's once-per-process baseline: holding the whole retained
-   * projection in memory exhausts the heap, and after a downtime the projection may be too large to read within the JTA
-   * timeout of a single transaction. Changes committed meanwhile are carried by outbox rows not yet
-   * published, which reload their payments over this baseline.
-   */
-  public List<DomainPayment> loadBaseline(Instant since) {
-    StringBuilder where = new StringBuilder();
-    Map<String, Object> params = new LinkedHashMap<>();
-    appendActiveIn(where, params, since, null, true);
-    return scan(where.toString(), params);
-  }
 
   /** Load the visible projection, optionally restricted to a single creditor. */
   @Transactional
@@ -743,11 +730,15 @@ public class ProjectionRepository {
         .getResultList());
   }
 
-  /** Mark a drained batch as published with one bulk update per {@code pageSize} ids. */
+  /**
+   * Mark a drained batch as published with one bulk update per {@code pageSize} ids. The payment states
+   * are only needed to publish the delta, so they are cleared to keep retained outbox rows small.
+   */
   @Transactional
   public void markPublished(List<Long> ids, Instant publishedAt) {
     for (int start = 0; start < ids.size(); start += pageSize) {
-      em.createQuery("UPDATE OutboxEntity o SET o.published = true, o.publishedAt = :at WHERE o.id IN :ids")
+      em.createQuery("UPDATE OutboxEntity o SET o.published = true, o.publishedAt = :at,"
+              + " o.paymentBefore = null, o.paymentAfter = null WHERE o.id IN :ids")
           .setParameter("at", publishedAt)
           .setParameter("ids", ids.subList(start, Math.min(ids.size(), start + pageSize)))
           .executeUpdate();
@@ -842,6 +833,8 @@ public class ProjectionRepository {
         .setLockMode(LockModeType.PESSIMISTIC_WRITE)
         .getResultList();
     Map<Long, PaymentEntity> changed = new LinkedHashMap<>();
+    // State of each changed payment captured under the lock before its first removal.
+    Map<Long, DomainPayment> befores = new HashMap<>();
     Map<Long, List<String>> removedAttempts = new LinkedHashMap<>();
     Map<Long, List<String>> removedRecipients = new LinkedHashMap<>();
     List<AttemptEntity> expired = em.createQuery(
@@ -851,6 +844,7 @@ public class ProjectionRepository {
         .getResultList();
     for (AttemptEntity a : expired) {
       PaymentEntity payment = a.getPayment();
+      befores.computeIfAbsent(payment.getId(), ignored -> IngestionProjectionWriter.stateOf(payment));
       changed.put(payment.getId(), payment);
       removedAttempts.computeIfAbsent(payment.getId(), ignored -> new ArrayList<>()).add(a.getAttemptId());
       payment.getAttempts().remove(a);
@@ -877,6 +871,7 @@ public class ProjectionRepository {
         .getResultList();
     for (RecipientEntity r : expiredRecipients) {
       PaymentEntity payment = r.getPayment();
+      befores.computeIfAbsent(payment.getId(), ignored -> IngestionProjectionWriter.stateOf(payment));
       changed.put(payment.getId(), payment);
       removedRecipients.computeIfAbsent(payment.getId(), ignored -> new ArrayList<>()).add(r.getRecipientId());
       payment.getRecipients().remove(r);
@@ -889,11 +884,12 @@ public class ProjectionRepository {
         .setParameter("ids", ids)
         .getResultList();
     for (PaymentEntity p : empty) {
+      befores.computeIfAbsent(p.getId(), ignored -> IngestionProjectionWriter.stateOf(p));
       changed.put(p.getId(), p);
     }
     for (PaymentEntity p : changed.values()) {
       boolean deleted = p.getAttempts().isEmpty() && p.getRecipients().isEmpty();
-      writer.recordRetentionChange(p, removedAttempts.getOrDefault(p.getId(), List.of()),
+      writer.recordRetentionChange(p, befores.get(p.getId()), removedAttempts.getOrDefault(p.getId(), List.of()),
           removedRecipients.getOrDefault(p.getId(), List.of()), deleted, now);
       if (deleted) {
         em.remove(p);
