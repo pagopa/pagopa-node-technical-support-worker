@@ -4,8 +4,8 @@ import it.gov.pagopa.nodetsworker.datasource.ObservabilityDatasourceDisabled;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.scheduler.Scheduled;
-import it.gov.pagopa.nodetsworker.observability.domain.DomainAttempt;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainPayment;
+import it.gov.pagopa.nodetsworker.observability.domain.PaymentStateCodec;
 import it.gov.pagopa.nodetsworker.observability.domain.PrimitiveBucket;
 import it.gov.pagopa.nodetsworker.observability.service.FreshnessService;
 import it.gov.pagopa.nodetsworker.observability.repository.ProjectionRepository;
@@ -16,7 +16,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -27,7 +26,9 @@ import org.jboss.logging.Logger;
  * Drains the outbox and fans out SSE deltas. The outbox is written in the projection write transaction
  * by the Event Hubs consumer (a separate component, out of scope here); this publisher is the delivery
  * half that the contract's SSE semantics require. A batch of pending rows is coalesced into a single
- * publication per the contract ("un solo delta aggregato per scope").
+ * publication per the contract ("un solo delta aggregato per scope"). Each row carries the state of its
+ * payment before and after the change, so no projection snapshot is kept in memory: aggregate deltas are
+ * derived from the changed payments alone, for windows of any width.
  */
 @ApplicationScoped
 public class OutboxPublisher {
@@ -35,7 +36,7 @@ public class OutboxPublisher {
   private static final Logger LOG = Logger.getLogger(OutboxPublisher.class);
   static final int DEFAULT_BATCH_SIZE = 200;
 
-  /** Upper bound of outbox rows drained (and of payments reloaded) per tick. */
+  /** Upper bound of outbox rows drained per tick. */
   @ConfigProperty(name = "observability.outbox.batch-size", defaultValue = "200")
   int batchSize = DEFAULT_BATCH_SIZE;
 
@@ -63,59 +64,22 @@ public class OutboxPublisher {
 
   void poll() {
     List<OutboxEntity> rows = repository.unpublishedOutbox(batchSize);
-    List<DomainPayment> previous = hub.lastSnapshot();
-
-    if (previous == null) {
-      // Once per process: the baseline snapshot every following delta is merged into.
-      previous = safeSnapshot(repository.loadVisible(null));
-      if (rows.isEmpty()) {
-        hub.setLastSnapshot(previous);
-        return;
-      }
-      publish(rows, previous, previous);
-      return;
+    if (!rows.isEmpty()) {
+      publish(rows);
     }
-    if (rows.isEmpty()) {
-      return;
-    }
-    // Every projection write stores its outbox row in the same transaction, so the payments named by the
-    // batch are the only ones that may differ from the previous snapshot.
-    publish(rows, previous, merge(previous, rows));
   }
 
-  private List<DomainPayment> merge(List<DomainPayment> previous, List<OutboxEntity> rows) {
-    Set<ProjectionRepository.PaymentKey> keys = new LinkedHashSet<>();
-    for (OutboxEntity row : rows) {
-      if (row.getPaFiscalCode() != null) {
-        keys.add(new ProjectionRepository.PaymentKey(row.getPaFiscalCode(), row.getNoticeNumber()));
-      }
-    }
-    if (keys.isEmpty()) {
-      return previous;
-    }
-    Map<String, DomainPayment> reloaded = new LinkedHashMap<>();
-    for (DomainPayment p : safeSnapshot(repository.loadByKeys(new ArrayList<>(keys)))) {
-      reloaded.put(p.key(), p);
-    }
-    Set<String> touched = new HashSet<>();
-    for (ProjectionRepository.PaymentKey key : keys) {
-      touched.add(key.paFiscalCode() + "/" + key.noticeNumber());
-    }
-    List<DomainPayment> after = new ArrayList<>(previous.size() + reloaded.size());
-    for (DomainPayment p : previous) {
-      if (!touched.contains(p.key())) {
-        after.add(p);
-      } else if (reloaded.containsKey(p.key())) {
-        after.add(reloaded.remove(p.key()));
-      }
-    }
-    after.addAll(reloaded.values());
-    return after;
-  }
-
-  private void publish(List<OutboxEntity> rows, List<DomainPayment> before, List<DomainPayment> after) {
+  /**
+   * Coalesce a batch into one publication. Rows are in {@code sequence_no} order, which for a single
+   * payment is its write order (the writer holds the payment lock), so the before of the first row and
+   * the after of the last row of each payment bracket the whole batch for that payment.
+   */
+  private void publish(List<OutboxEntity> rows) {
     List<HistoryEntry.PaymentChange> paymentChanges = new ArrayList<>();
     List<PrimitiveBucket> primitiveChanges = new ArrayList<>();
+    Map<String, DomainPayment> before = new LinkedHashMap<>();
+    Map<String, DomainPayment> after = new LinkedHashMap<>();
+    Set<String> legacy = new HashSet<>();
     long maxSequence = 0;
     long revision = 0;
     for (OutboxEntity row : rows) {
@@ -124,28 +88,57 @@ public class OutboxPublisher {
       if (row.getPrimitiveChanges() != null) {
         primitiveChanges.addAll(PrimitiveBucket.fromMaps(parseList(row.getPrimitiveChanges())));
       }
-      if (row.getPaFiscalCode() != null && row.getPaymentChanges() != null) {
+      if (row.getPaFiscalCode() == null) {
+        continue;
+      }
+      String key = row.getPaFiscalCode() + "/" + row.getNoticeNumber();
+      if (row.getPaymentStateFormat() == null) {
+        // Written before the payment states existed: no aggregate delta can be derived for this payment.
+        legacy.add(key);
+      } else {
+        if (!before.containsKey(key)) {
+          before.put(key, PaymentStateCodec.decode(row.getPaymentBefore()));
+        }
+        after.put(key, PaymentStateCodec.decode(row.getPaymentAfter()));
+      }
+      if (row.getPaymentChanges() != null) {
         paymentChanges.add(new HistoryEntry.PaymentChange(
             row.getPaFiscalCode(), row.getNoticeNumber(),
             row.getPaymentRevision() == null ? revision : row.getPaymentRevision(),
             parse(row.getPaymentChanges()), row.isSuppressPayment()));
       }
     }
+    before.keySet().removeAll(legacy);
+    after.keySet().removeAll(legacy);
 
-    HistoryEntry entry = new HistoryEntry(maxSequence, revision, Instant.now(), before, after,
-        paymentChanges, freshnessService.current(), primitiveChanges);
+    HistoryEntry entry = new HistoryEntry(maxSequence, revision, Instant.now(), present(before),
+        present(after), paymentChanges, freshnessService.current(), primitiveChanges);
     synchronized (hub) {
       hub.publish(entry);
-      if (paymentChanges.stream().anyMatch(change ->
+      if (!legacy.isEmpty()) {
+        // The aggregates of open windows are missing these changes: make every aggregate client resync.
+        LOG.infof("SSE aggregate resync: %d payment(s) changed by pre-migration outbox rows", legacy.size());
+        hub.expireReplay();
+        hub.closeAggregateStreams();
+      } else if (paymentChanges.stream().anyMatch(change ->
           Boolean.TRUE.equals(change.changes().get("deleted"))
               || hasRemovals(change.changes(), "removedAttemptIds")
               || hasRemovals(change.changes(), "removedRecipientIds"))) {
         hub.expireReplay();
       }
-      hub.setLastSnapshot(after);
     }
 
     repository.markPublished(rows.stream().map(OutboxEntity::getId).toList(), Instant.now());
+  }
+
+  private static List<DomainPayment> present(Map<String, DomainPayment> states) {
+    List<DomainPayment> out = new ArrayList<>(states.size());
+    for (DomainPayment p : states.values()) {
+      if (p != null) {
+        out.add(p);
+      }
+    }
+    return out;
   }
 
   private static boolean hasRemovals(Map<String, Object> changes, String key) {
@@ -166,15 +159,5 @@ public class OutboxPublisher {
     } catch (Exception e) {
       throw new IllegalStateException("Invalid outbox payment changes JSON", e);
     }
-  }
-
-  /** Replay snapshots never retain raw tokens or retention bookkeeping. */
-  private static List<DomainPayment> safeSnapshot(List<DomainPayment> payments) {
-    for (DomainPayment p : payments) {
-      for (DomainAttempt a : p.getAttempts()) {
-        a.setPaymentToken(null);
-      }
-    }
-    return payments;
   }
 }

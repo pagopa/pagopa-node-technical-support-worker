@@ -141,6 +141,7 @@ public class EventsResource {
     Multi<OutboundSseEvent> live = Multi.createBy().merging().streams(client.processor(), heartbeats);
 
     return Multi.createBy().concatenating().streams(Multi.createFrom().iterable(initial), live)
+        .onFailure(SseClient.ResyncRequired.class).recoverWithCompletion()
         .onTermination().invoke(() -> hub.unregister(client))
         .onCancellation().invoke(() -> hub.unregister(client));
   }

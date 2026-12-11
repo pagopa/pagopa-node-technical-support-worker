@@ -1,6 +1,7 @@
 package it.gov.pagopa.nodetsworker.observability.sse;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -148,12 +149,14 @@ class SseHubTest {
     assertEquals(1, added.at("/recipientStates/0/count").asInt());
     assertEquals("station", added.at("/matrices/recipient/0/value").asText());
     assertEquals("recipient", added.at("/transitions/0/entity").asText());
-    assertEquals("recipient", added.at("/durationSnapshot/0/entity").asText());
-    assertEquals(1000, added.at("/durationSnapshot/0/averageMs").asInt());
+    assertEquals("recipient", added.at("/durations/0/entity").asText());
+    assertEquals(1, added.at("/durations/0/samples").asInt());
+    assertEquals(1000, added.at("/durations/0/totalMs").asInt());
+    assertTrue(added.path("durationSnapshot").isMissingNode(), "quantiles are not sent incrementally");
     var removed = mapper.valueToTree(events.get(1).getData()).path("changes");
     assertEquals(-1, removed.at("/recipientStates/0/count").asInt());
     assertEquals(-1, removed.at("/matrices/recipient/0/count").asInt());
-    assertTrue(removed.get("durationSnapshot").isEmpty());
+    assertEquals(-1, removed.at("/durations/0/samples").asInt());
   }
 
   @Test
@@ -567,6 +570,80 @@ class SseHubTest {
         paymentChange(UNSELECTED_NOTICE, "unselected", false),
         paymentChange(FIRST_NOTICE, "first", false),
         paymentChange(SECOND_NOTICE, "suppressed", true)), null);
+  }
+
+  @Test
+  void aThirtyDayWindowGetsTheDeltaOfTheChangedPaymentAloneAndUntouchedCountsStay() {
+    Instant start = Instant.parse("2026-10-20T10:00:00Z");
+    DomainPayment before = DomainPayment.builder().paFiscalCode(PA).noticeNumber(FIRST_NOTICE)
+        .timeline(List.of(new TimelineItem("PAYING", start.minus(java.time.Duration.ofDays(25)),
+            TimestampBasis.SOURCE_EVENT, "t")))
+        .build();
+    DomainPayment after = DomainPayment.builder().paFiscalCode(PA).noticeNumber(FIRST_NOTICE)
+        .timeline(List.of(before.getTimeline().get(0),
+            new TimelineItem("PAID", start, TimestampBasis.SOURCE_EVENT, "t")))
+        .build();
+    SseClient wide = new SseClient("wide", caller, Map.of("scope", "overview"),
+        start.minus(java.time.Duration.ofDays(30)), start.plusSeconds(60));
+    SseClient narrow = new SseClient("narrow", caller, Map.of("scope", "overview"),
+        start.minusSeconds(60), start.plusSeconds(60));
+    hub.register(wide);
+    hub.register(narrow);
+    List<OutboundSseEvent> wideEvents = new ArrayList<>();
+    List<OutboundSseEvent> narrowEvents = new ArrayList<>();
+    wide.processor().subscribe().with(wideEvents::add);
+    narrow.processor().subscribe().with(narrowEvents::add);
+
+    hub.publish(new HistoryEntry(1, 2, start, List.of(before), List.of(after), List.of(), null));
+
+    ObjectMapper mapper = new ObjectMapper();
+    var wideChanges = mapper.valueToTree(wideEvents.get(0).getData()).path("changes");
+    assertEquals(0, wideChanges.at("/counts/payments").asInt(), "already counted by the 30-day window");
+    assertEquals(2, wideChanges.path("logicalStates").size());
+    var narrowChanges = mapper.valueToTree(narrowEvents.get(0).getData()).path("changes");
+    assertEquals(1, narrowChanges.at("/counts/payments").asInt(), "the payment enters the narrow window");
+    assertEquals("PAID", narrowChanges.at("/logicalStates/0/state").asText());
+  }
+
+  @Test
+  void closingAggregateStreamsFailsThemWithResyncAndKeepsPaymentStreams() {
+    SseClient aggregate = new SseClient("aggregate", caller, Map.of("scope", "overview"),
+        Instant.now().minusSeconds(60), Instant.now());
+    SseClient payment = new SseClient("payment", caller,
+        Map.of("scope", "payment", "paFiscalCode", PA, "noticeNumber", FIRST_NOTICE), null, null);
+    hub.register(aggregate);
+    hub.register(payment);
+    List<Throwable> failures = new ArrayList<>();
+    List<OutboundSseEvent> paymentEvents = new ArrayList<>();
+    aggregate.processor().subscribe().with(ignored -> { }, failures::add);
+    payment.processor().subscribe().with(paymentEvents::add, failures::add);
+
+    hub.closeAggregateStreams();
+    hub.publish(singlePaymentEntry(1));
+
+    assertEquals(1, failures.size());
+    assertTrue(failures.get(0) instanceof SseClient.ResyncRequired);
+    assertEquals(1, paymentEvents.size(), "payment streams keep receiving deltas");
+  }
+
+  @Test
+  void subscribersSharingScopeAndWindowShareOneComputedDelta() {
+    Instant start = Instant.parse("2026-10-20T10:00:00Z");
+    DomainPayment payment = DomainPayment.builder().paFiscalCode(PA).noticeNumber(FIRST_NOTICE)
+        .timeline(List.of(new TimelineItem("PAYING", start, TimestampBasis.SOURCE_EVENT, "t"))).build();
+    List<List<OutboundSseEvent>> received = new ArrayList<>();
+    for (String id : List.of("one", "two")) {
+      SseClient client = new SseClient(id, caller, Map.of("scope", "overview"), start.minusSeconds(60),
+          start.plusSeconds(60));
+      List<OutboundSseEvent> events = new ArrayList<>();
+      client.processor().subscribe().with(events::add);
+      hub.register(client);
+      received.add(events);
+    }
+
+    hub.publish(new HistoryEntry(1, 2, start, List.of(), List.of(payment), List.of(), null));
+
+    assertSame(received.get(0).get(0).getData(), received.get(1).get(0).getData());
   }
 
   private HistoryEntry singlePaymentEntry(long sequence) {

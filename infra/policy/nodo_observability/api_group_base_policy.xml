@@ -3,7 +3,6 @@
     <cors>
       <allowed-origins>
         <origin>${frontendUrl}</origin>
-        <origin>${frontendUrl_remove}</origin>
         ${localUrl}
       </allowed-origins>
       <allowed-methods>
@@ -28,7 +27,7 @@
         <issuer>https://login.microsoftonline.com/${entraTenantId}/v2.0</issuer>
       </issuers>
     </validate-jwt>
-    <set-backend-service base-url="https://${hostname}/pagopa-nodo-technical-support-service" />
+    <set-backend-service base-url="https://${hostname}/pagopa-nodo-observability-service" />
   </inbound>
   <outbound>
     <base />

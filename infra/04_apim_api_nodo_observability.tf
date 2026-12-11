@@ -2,7 +2,7 @@ locals {
   nodo_observability_api = {
     display_name          = "Nodo Observability"
     description           = "API di Osservabilità del Nodo dei Pagamenti"
-    path                  = "nodo/observability"
+    path                  = "ndp/observability"
     subscription_required = true
     service_url           = null
     product_id            = "product-nodo-observability"
@@ -45,7 +45,6 @@ module "observability_api_v1" {
 
   xml_content = templatefile("./policy/nodo_observability/api_group_base_policy.xml", {
     hostname      = var.hostname
-    frontendUrl_remove   = "https://pagopa${var.env_short}weunodoobsvsa.z6.web.core.windows.net"
     frontendUrl   = var.env_short == "p" ? "https://haproxy.nodo-aux.internal.platform.pagopa.it": "https://haproxy.nodo-aux.internal.${var.env}.platform.pagopa.it"
     localUrl      = var.env_short == "d" ? "<origin>http://localhost:4201</origin>": ""
     entraTenantId = data.azurerm_client_config.current.tenant_id

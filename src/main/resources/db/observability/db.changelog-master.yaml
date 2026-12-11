@@ -34,3 +34,12 @@ databaseChangeLog:
   - include:
       file: db/observability/changes/0009-projection-window-indexes.sql
       relativeToChangelogFile: false
+  - include:
+      file: db/observability/changes/0010-outbox-commit-order-sequencing.sql
+      relativeToChangelogFile: false
+  - include:
+      file: db/observability/changes/0011-primitive-call-overdue-index.sql
+      relativeToChangelogFile: false
+  - include:
+      file: db/observability/changes/0012-outbox-payment-states.sql
+      relativeToChangelogFile: false

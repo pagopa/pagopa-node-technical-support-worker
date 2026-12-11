@@ -14,6 +14,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import it.gov.pagopa.nodetsworker.observability.domain.DomainPayment;
 import it.gov.pagopa.nodetsworker.observability.exception.OnlineSourceStateException;
 import it.gov.pagopa.nodetsworker.observability.model.TimestampBasis;
+import it.gov.pagopa.nodetsworker.observability.repository.OutboxSequencer;
 import it.gov.pagopa.nodetsworker.observability.repository.ProjectionRepository;
 import it.gov.pagopa.nodetsworker.observability.service.OnlineStatusSyncService;
 import it.gov.pagopa.nodetsworker.observability.repository.models.AttemptEntity;
@@ -54,6 +55,9 @@ class OnlineStatusProjectionSyncTest {
 
   @Inject
   ProjectionRepository repository;
+
+  @Inject
+  OutboxSequencer sequencer;
 
   @Inject
   ObjectMapper objectMapper;
@@ -633,17 +637,20 @@ class OnlineStatusProjectionSyncTest {
   }
 
   private ProjectionMetaEntity meta() {
+    sequencer.sequencePending();
     ProjectionMetaEntity result = em.find(ProjectionMetaEntity.class, 1);
     assertNotNull(result);
     return result;
   }
 
   private long metaRevisionOrDefault() {
+    sequencer.sequencePending();
     ProjectionMetaEntity result = em.find(ProjectionMetaEntity.class, 1);
     return result == null ? 1 : result.getAggregateRevision();
   }
 
   private long metaSequenceOrDefault() {
+    sequencer.sequencePending();
     ProjectionMetaEntity result = em.find(ProjectionMetaEntity.class, 1);
     return result == null ? 0 : result.getLastSequence();
   }
@@ -655,6 +662,7 @@ class OnlineStatusProjectionSyncTest {
   }
 
   private OutboxEntity outbox(String notice) {
+    sequencer.sequencePending();
     return em.createQuery("SELECT o FROM OutboxEntity o WHERE o.paFiscalCode = :pa "
             + "AND o.noticeNumber = :notice ORDER BY o.sequenceNo DESC", OutboxEntity.class)
         .setParameter("pa", PA).setParameter("notice", notice).setMaxResults(1).getSingleResult();
@@ -671,6 +679,7 @@ class OnlineStatusProjectionSyncTest {
   }
 
   private MetaSnapshot metaSnapshot() {
+    sequencer.sequencePending();
     ProjectionMetaEntity meta = em.find(ProjectionMetaEntity.class, 1);
     return meta == null ? null : new MetaSnapshot(meta.getAggregateRevision(), meta.getLastSequence(),
         meta.getLastProcessedAt());

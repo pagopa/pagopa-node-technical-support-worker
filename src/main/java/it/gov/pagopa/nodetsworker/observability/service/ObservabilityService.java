@@ -39,6 +39,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import it.gov.pagopa.nodetsworker.observability.ingestion.PaymentFsm;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.List;
@@ -90,48 +92,107 @@ public class ObservabilityService {
 
   // --- lists ----------------------------------------------------------------
 
+  /**
+   * Payments matching the filters, sorted by key, with keyset pagination: each page reads from the database
+   * only the candidates following the cursor key (prefiltered in SQL, then selected exactly), in short
+   * transactions, never the whole projection.
+   */
   public PageDto<PaymentSummaryDto> payments(Caller caller, Map<String, String> q) {
-    List<DomainPayment> visible = visible(caller);
-    List<DomainPayment> selected = withinRequestedWindow(
-        ProjectionLogic.selected(visible, QuerySupport.filters(q), null), q);
-    Map<String, DomainPayment> byKey = index(visible);
-    List<PaymentSummaryDto> items = new ArrayList<>();
-    for (DomainPayment p : selected) {
-      items.add(ProjectionMapper.toSummaryDto(byKey.get(p.key())));
-    }
-    items.sort(Comparator.comparing(s -> s.getPaFiscalCode() + "/" + s.getNoticeNumber()));
-    return cursors.paginate(items, caller, "/api/payments", q, "key", revision(), config);
+    Instant[] window = requestedWindow(q);
+    Filters filters = QuerySupport.filters(q);
+    return cursors.<PaymentSummaryDto, ProjectionRepository.PaymentKey>seek(caller, "/api/payments", q, "key",
+        this::revision, config,
+        (after, limit) -> selectedPayments(caller, filters, window, q, after, limit),
+        s -> new ProjectionRepository.PaymentKey(s.getPaFiscalCode(), s.getNoticeNumber()));
   }
 
-  public PageDto<AttemptDto> attempts(Caller caller, Map<String, String> q) {
-    List<DomainPayment> selected = withinRequestedWindow(
-        ProjectionLogic.selected(visible(caller), QuerySupport.filters(q), null), q);
-    List<AttemptDto> items = new ArrayList<>();
-    for (DomainPayment p : selected) {
-      for (DomainAttempt a : p.getAttempts()) {
-        items.add(ProjectionMapper.toSafeAttemptDto(a, p));
+  private List<PaymentSummaryDto> selectedPayments(Caller caller, Filters filters, Instant[] window,
+      Map<String, String> q, ProjectionRepository.PaymentKey start, int limit) {
+    List<PaymentSummaryDto> out = new ArrayList<>();
+    ProjectionRepository.PaymentKey after = start;
+    while (out.size() < limit) {
+      List<DomainPayment> candidates = repository.paymentCandidates(caller.allowedPa(), filters,
+          window == null ? null : window[0], window == null ? null : window[1], QuerySupport.live(q), after, limit);
+      Set<String> selected = new HashSet<>();
+      for (DomainPayment p : withinRequestedWindow(ProjectionLogic.selected(candidates, filters, null), window, q)) {
+        selected.add(p.key());
       }
+      for (DomainPayment p : candidates) {
+        if (out.size() < limit && selected.contains(p.key())) {
+          out.add(ProjectionMapper.toSummaryDto(p));
+        }
+      }
+      if (candidates.size() < limit) {
+        break;
+      }
+      DomainPayment last = candidates.get(candidates.size() - 1);
+      after = new ProjectionRepository.PaymentKey(last.getPaFiscalCode(), last.getNoticeNumber());
     }
-    items.sort(Comparator.comparing(AttemptDto::getAttemptId));
-    return cursors.paginate(items, caller, "/api/attempts", q, "key", revision(), config);
+    return out;
+  }
+
+  /** Attempts of the selected payments, sorted by attempt id, with keyset pagination (see {@link #payments}). */
+  public PageDto<AttemptDto> attempts(Caller caller, Map<String, String> q) {
+    Instant[] window = requestedWindow(q);
+    Filters filters = QuerySupport.filters(q);
+    return cursors.<AttemptDto, String>seek(caller, "/api/attempts", q, "key", this::revision, config,
+        (after, limit) -> selectedAttempts(caller, filters, window, q, after, limit), AttemptDto::getAttemptId);
+  }
+
+  private List<AttemptDto> selectedAttempts(Caller caller, Filters filters, Instant[] window,
+      Map<String, String> q, String start, int limit) {
+    List<AttemptDto> out = new ArrayList<>();
+    String after = start;
+    while (out.size() < limit) {
+      List<ProjectionRepository.AttemptCandidate> candidates = repository.attemptCandidates(caller.allowedPa(),
+          filters, window == null ? null : window[0], window == null ? null : window[1], QuerySupport.live(q),
+          after, limit);
+      // attempt id -> the selected view of its payment, for the payments of this batch
+      Map<String, DomainPayment> selected = new HashMap<>();
+      Set<String> evaluated = new HashSet<>();
+      for (ProjectionRepository.AttemptCandidate candidate : candidates) {
+        if (evaluated.add(candidate.payment().key())) {
+          for (DomainPayment p : withinRequestedWindow(
+              ProjectionLogic.selected(List.of(candidate.payment()), filters, null), window, q)) {
+            p.getAttempts().forEach(a -> selected.put(a.getAttemptId(), p));
+          }
+        }
+        DomainPayment view = selected.get(candidate.attemptId());
+        if (view != null && out.size() < limit) {
+          for (DomainAttempt a : view.getAttempts()) {
+            if (a.getAttemptId().equals(candidate.attemptId())) {
+              out.add(ProjectionMapper.toSafeAttemptDto(a, view));
+            }
+          }
+        }
+      }
+      if (candidates.size() < limit) {
+        break;
+      }
+      after = candidates.get(candidates.size() - 1).attemptId();
+    }
+    return out;
   }
 
   /**
-   * Restricts a list to the entities with activity in the optional {@code [from, to)} interval (both or
-   * none; {@code live} only with an interval), the same rule as the overview aggregates. Without an
-   * interval the list covers the whole retention.
+   * The optional {@code [from, to)} activity interval of a list (both or none; {@code live} only with an
+   * interval), the same rule as the overview aggregates; {@code null} without an interval: the list covers
+   * the whole retention.
    */
-  private List<DomainPayment> withinRequestedWindow(List<DomainPayment> payments, Map<String, String> q) {
+  private Instant[] requestedWindow(Map<String, String> q) {
     boolean hasFrom = q.containsKey("from");
     if (hasFrom != q.containsKey("to") || (!hasFrom && q.containsKey("live"))) {
       throw Errors.invalidRequest();
     }
-    if (!hasFrom) {
-      return payments;
-    }
-    Instant[] window = QuerySupport.window(q, Instant.now(), config);
-    return ProjectionLogic.withinWindow(payments, window[0], window[1], QuerySupport.live(q));
+    return hasFrom ? QuerySupport.window(q, Instant.now(), config) : null;
   }
+
+  private static List<DomainPayment> withinRequestedWindow(List<DomainPayment> payments, Instant[] window,
+      Map<String, String> q) {
+    return window == null ? payments
+        : ProjectionLogic.withinWindow(payments, window[0], window[1], QuerySupport.live(q));
+  }
+
 
   public PaymentDetailDto paymentDetail(Caller caller, String paFiscalCode, String noticeNumber) {
     return ProjectionMapper.toDetailDto(getPayment(caller, paFiscalCode, noticeNumber));
@@ -336,18 +397,23 @@ public class ObservabilityService {
 
   public PageDto<CreditorRowDto> creditors(Caller caller, Map<String, String> q, String sort) {
     Instant[] window = QuerySupport.window(q, Instant.now(), config);
-    List<DomainPayment> visible = visible(caller);
-    List<DomainPayment> filtered = ProjectionLogic.selected(visible, QuerySupport.filters(q), null);
-    TreeSet<String> pas = new TreeSet<>();
-    for (DomainPayment p : filtered) {
-      pas.add(p.getPaFiscalCode());
+    Filters filters = QuerySupport.filters(q);
+    // Rows: every creditor with a matching payment in the retention (one DISTINCT query). Metrics: only the
+    // payments active in the window can contribute to the windowed aggregates, so only those are loaded.
+    List<String> pas = repository.distinctCreditors(caller.allowedPa(), filters);
+    Map<String, List<DomainPayment>> byPa = new HashMap<>();
+    if (!pas.isEmpty()) {
+      String scope = caller.allowedPa() != null || pas.size() > 1 ? caller.allowedPa() : pas.get(0);
+      for (DomainPayment p : ProjectionLogic.selected(
+          repository.loadActiveIn(scope, window[0], window[1], false), filters, null)) {
+        byPa.computeIfAbsent(p.getPaFiscalCode(), k -> new ArrayList<>()).add(p);
+      }
     }
+    long revision = revision();
     List<CreditorRowDto> rows = new ArrayList<>();
     for (String pa : pas) {
-      Map<String, String> scoped = new LinkedHashMap<>(q);
-      scoped.put("paFiscalCode", pa);
-      List<DomainPayment> scopedPayments = ProjectionLogic.selected(visible, QuerySupport.filters(scoped), null);
-      AggregateDto metrics = AggregationService.aggregate(scopedPayments, window[0], window[1], Instant.now(), revision(), false);
+      AggregateDto metrics = AggregationService.aggregate(byPa.getOrDefault(pa, List.of()), window[0], window[1],
+          Instant.now(), revision, false);
       rows.add(CreditorRowDto.builder()
           .paFiscalCode(pa)
           .startedAttempts(sumStarted(metrics.getTraffic()))
@@ -363,7 +429,7 @@ public class ObservabilityService {
           : b.getStartedAttempts() - a.getStartedAttempts();
       return diff != 0 ? (int) Long.signum(diff) : a.getPaFiscalCode().compareTo(b.getPaFiscalCode());
     });
-    return cursors.paginate(rows, caller, "/api/creditors", q, sort, revision(), config);
+    return cursors.paginate(rows, caller, "/api/creditors", q, sort, revision, config);
   }
 
   public PageDto<StationRowDto> stations(Caller caller, String paFiscalCode, Map<String, String> q) {
@@ -371,19 +437,18 @@ public class ObservabilityService {
     Instant[] window = QuerySupport.window(q, Instant.now(), config);
     Map<String, String> scoped = new LinkedHashMap<>(q);
     scoped.put("paFiscalCode", paFiscalCode);
-    List<DomainPayment> data = ProjectionLogic.selected(
-        repository.loadVisible(paFiscalCode), QuerySupport.filters(scoped), null);
+    Filters filters = QuerySupport.filters(scoped);
+    // Rows: the stations of the matching attempts in the retention; metrics: the payments active in the window.
     TreeSet<String> stazioni = new TreeSet<>(Comparator.comparing(String::valueOf));
-    for (DomainPayment p : data) {
-      for (DomainAttempt a : p.getAttempts()) {
-        stazioni.add(a.getStazione());
-      }
-    }
+    stazioni.addAll(repository.distinctStations(paFiscalCode, filters));
+    List<DomainPayment> data = stazioni.isEmpty() ? List.of() : ProjectionLogic.selected(
+        repository.loadActiveIn(paFiscalCode, window[0], window[1], false), filters, null);
+    long revision = revision();
     List<StationRowDto> rows = new ArrayList<>();
     for (String stazione : stazioni) {
       Filters stationFilter = Filters.builder().stazione(stazione == null ? Filters.UNKNOWN : stazione).build();
       List<DomainPayment> projection = ProjectionLogic.selected(data, stationFilter, null);
-      AggregateDto metrics = AggregationService.aggregate(projection, window[0], window[1], Instant.now(), revision(), false);
+      AggregateDto metrics = AggregationService.aggregate(projection, window[0], window[1], Instant.now(), revision, false);
       rows.add(StationRowDto.builder()
           .stazione(stazione)
           .traffic(metrics.getTraffic())
@@ -393,32 +458,18 @@ public class ObservabilityService {
           .unresolved(metrics.getUnresolved())
           .build());
     }
-    return cursors.paginate(rows, caller, "/api/creditors/" + paFiscalCode + "/stations", q, "key", revision(), config);
+    return cursors.paginate(rows, caller, "/api/creditors/" + paFiscalCode + "/stations", q, "key", revision, config);
   }
 
   // --- token operations -----------------------------------------------------
 
   public TokenLookupResponseDto tokenLookup(Caller caller, String paymentToken,
       String paFiscalCode, String noticeNumber) {
-    DomainPayment payment = null;
-    DomainAttempt attempt = null;
-    for (DomainPayment p : visible(caller)) {
-      // Optional PA/NAV are additional constraints, not an alternative key (§4.1).
-      if ((paFiscalCode != null && !paFiscalCode.equals(p.getPaFiscalCode()))
-          || (noticeNumber != null && !noticeNumber.equals(p.getNoticeNumber()))) {
-        continue;
-      }
-      for (DomainAttempt a : p.getAttempts()) {
-        if (paymentToken.equals(a.getPaymentToken())) {
-          payment = p;
-          attempt = a;
-          break;
-        }
-      }
-      if (payment != null) {
-        break;
-      }
-    }
+    // Optional PA/NAV are additional constraints, not an alternative key (§4.1).
+    DomainPayment payment = repository.findByPaymentToken(paymentToken, caller.allowedPa(), paFiscalCode,
+        noticeNumber).orElse(null);
+    DomainAttempt attempt = payment == null ? null : payment.getAttempts().stream()
+        .filter(a -> paymentToken.equals(a.getPaymentToken())).findFirst().orElse(null);
     return new TokenLookupResponseDto(
         payment == null ? null : payment.getPaFiscalCode(),
         payment == null ? null : payment.getNoticeNumber(),
@@ -454,20 +505,8 @@ public class ObservabilityService {
     return repository.aggregateRevision();
   }
 
-  private List<DomainPayment> visible(Caller caller) {
-    return repository.loadVisible(caller.allowedPa());
-  }
-
   private List<DomainPayment> byKey(String paFiscalCode, String noticeNumber) {
     return repository.loadByKeys(List.of(new ProjectionRepository.PaymentKey(paFiscalCode, noticeNumber)));
-  }
-
-  private static Map<String, DomainPayment> index(List<DomainPayment> payments) {
-    Map<String, DomainPayment> byKey = new LinkedHashMap<>();
-    for (DomainPayment p : payments) {
-      byKey.put(p.key(), p);
-    }
-    return byKey;
   }
 
   private DomainPayment getPayment(Caller caller, String paFiscalCode, String noticeNumber) {
@@ -487,14 +526,9 @@ public class ObservabilityService {
   }
 
   private DomainAttempt getAttempt(Caller caller, String attemptId) {
-    for (DomainPayment p : visible(caller)) {
-      for (DomainAttempt a : p.getAttempts()) {
-        if (a.getAttemptId().equals(attemptId)) {
-          return a;
-        }
-      }
-    }
-    throw Errors.notFound("Tentativo non disponibile.");
+    return repository.findByAttemptId(attemptId, caller.allowedPa())
+        .flatMap(p -> p.getAttempts().stream().filter(a -> a.getAttemptId().equals(attemptId)).findFirst())
+        .orElseThrow(() -> Errors.notFound("Tentativo non disponibile."));
   }
 
   private void ensureCreditorVisible(Caller caller, String paFiscalCode) {

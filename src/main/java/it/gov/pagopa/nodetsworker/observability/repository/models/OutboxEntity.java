@@ -34,12 +34,16 @@ public class OutboxEntity {
   @GeneratedValue(strategy = GenerationType.IDENTITY)
   private Long id;
 
-  /** Monotonic publication order; also the basis of resumable SSE cursors. */
-  @Column(name = "sequence_no", nullable = false, unique = true)
-  private long sequenceNo;
+  /**
+   * Monotonic publication order; also the basis of resumable SSE cursors. {@code null} until the
+   * {@code OutboxSequencer} assigns it after commit, in commit order.
+   */
+  @Column(name = "sequence_no", unique = true)
+  private Long sequenceNo;
 
-  @Column(name = "aggregate_revision", nullable = false)
-  private long aggregateRevision;
+  /** Aggregate revision of this change; assigned together with {@link #sequenceNo}. */
+  @Column(name = "aggregate_revision")
+  private Long aggregateRevision;
 
   @Column(name = "pa_fiscal_code", length = 11)
   private String paFiscalCode;
@@ -57,6 +61,25 @@ public class OutboxEntity {
   /** Signed primitive counter changes (JSON array of {@code PrimitiveBucket}), for aggregate-only rows. */
   @Column(name = "primitive_changes", columnDefinition = "text")
   private String primitiveChanges;
+
+  /**
+   * Payment state before the change (JSON {@code DomainPayment}, no raw tokens); {@code null} for a newly
+   * created payment. Together with {@link #paymentAfter} it is all the publisher needs to derive the
+   * aggregate delta. Cleared on publication.
+   */
+  @Column(name = "payment_before", columnDefinition = "text")
+  private String paymentBefore;
+
+  /** Payment state after the change; {@code null} when the payment was deleted. Cleared on publication. */
+  @Column(name = "payment_after", columnDefinition = "text")
+  private String paymentAfter;
+
+  /**
+   * Format of {@link #paymentBefore}/{@link #paymentAfter}: {@code null} on payment rows written before the
+   * states existed (no aggregate delta can be derived from them).
+   */
+  @Column(name = "payment_state_format")
+  private Short paymentStateFormat;
 
   /** When true the payment delta is suppressed for payment subscribers (revision-gap scenario). */
   @Column(name = "suppress_payment", nullable = false)

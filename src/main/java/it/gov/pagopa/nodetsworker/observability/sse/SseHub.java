@@ -26,9 +26,10 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * In-memory SSE fan-out and bounded replay store (100 events / 5 minutes), mirroring the publisher
- * semantics of {@code mocks/server.mjs}: aggregate deltas are recomputed per subscriber from the
- * stored before/after snapshots; payment deltas are forwarded; cursors are opaque and stable across
- * replays. The shared cross-instance channel of production is not simulated.
+ * semantics of {@code mocks/server.mjs}: aggregate deltas are derived per subscriber window from the
+ * before/after states of the changed payments only (aggregates are additive, so no projection snapshot is
+ * held and windows of any width get exact deltas); payment deltas are forwarded; cursors are opaque and
+ * stable across replays. The shared cross-instance channel of production is not simulated.
  */
 @ApplicationScoped
 public class SseHub {
@@ -39,7 +40,6 @@ public class SseHub {
   private final Map<String, ReplayCursor> replayCursors = new ConcurrentHashMap<>();
 
   private volatile Sse sse;
-  private volatile List<DomainPayment> lastSnapshot;
 
   @Inject
   ObservabilityConfig config;
@@ -50,12 +50,21 @@ public class SseHub {
     }
   }
 
-  public List<DomainPayment> lastSnapshot() {
-    return lastSnapshot;
+  private boolean isAggregate(SseClient client) {
+    return !client.isPayment() && !isPaymentList(client);
   }
 
-  public void setLastSnapshot(List<DomainPayment> snapshot) {
-    this.lastSnapshot = snapshot;
+  /**
+   * End every aggregate stream: their counters missed a change, so each client reconnects without a cursor
+   * and reloads its snapshot. Payment streams are unaffected.
+   */
+  public synchronized void closeAggregateStreams() {
+    for (SseClient client : List.copyOf(clients)) {
+      if (isAggregate(client)) {
+        clients.remove(client);
+        client.requireResync();
+      }
+    }
   }
 
   public void register(SseClient client) {
@@ -137,7 +146,7 @@ public class SseHub {
     ready.put("scope", client.scope());
     long latestHistoryRevision = history.isEmpty() ? 0L : history.peekLast().revision();
     ready.put("projectionRevision", Math.max(suppliedRevision, latestHistoryRevision));
-    if (!client.isPayment() && !isPaymentList(client)) {
+    if (isAggregate(client)) {
       ready.put("window", window(client));
     }
     events.add(buildAndTrack(client, currentSequence(), Integer.MAX_VALUE, "ready", ready));
@@ -149,8 +158,14 @@ public class SseHub {
   public synchronized void publish(HistoryEntry entry) {
     history.addLast(entry);
     pruneReplay();
+    // Subscribers sharing caller visibility, scope and window share the same aggregate delta.
+    Map<String, List<Map<String, Object>>> aggregateData = new java.util.HashMap<>();
     for (SseClient client : clients) {
-      List<Map<String, Object>> dataItems = eventData(client, entry);
+      List<Map<String, Object>> dataItems = isAggregate(client)
+          ? aggregateData.computeIfAbsent(
+              client.caller().allowedPa() + "|" + new java.util.TreeMap<>(client.scope()) + "|" + windowKey(client),
+              ignored -> eventData(client, entry))
+          : eventData(client, entry);
       for (int ordinal = 0; ordinal < dataItems.size(); ordinal++) {
         Map<String, Object> data = dataItems.get(ordinal);
         client.emit(buildAndTrack(client, entry.sequence(), ordinal, (String) data.get("type"), data));
@@ -197,7 +212,7 @@ public class SseHub {
     data.put("type", "aggregate.delta");
     data.put("scope", client.scope());
     data.put("projectionRevision", entry.revision());
-    Map<String, Object> changes = AggregateDeltaBuilder.changes(aggBefore, aggAfter);
+    Map<String, Object> changes = AggregateDeltaBuilder.additiveChanges(aggBefore, aggAfter);
     // Primitive counters exist only on the overview; other aggregate scopes carry an empty array.
     changes.put("primitives", "overview".equals(client.scopeType())
         ? PrimitiveLogic.rows(entry.primitiveChanges(), client.filters(), client.from(), client.to(),

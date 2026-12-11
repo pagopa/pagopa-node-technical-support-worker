@@ -14,8 +14,10 @@ import java.util.Map;
 /**
  * Builds the {@code changes} of an {@code aggregate.delta} as signed differences (after − before),
  * a faithful port of {@code compact()}/{@code delta()} in {@code mocks/server.mjs}. Only additive
- * rows with a non-zero change appear; quantiles are non-additive, so {@code durationSnapshot}
- * replaces the whole duration set authoritatively.
+ * rows with a non-zero change appear. Every additive field is a sum of per-payment contributions, so the
+ * difference between the aggregates of only the changed payments (before and after) equals the
+ * difference between the aggregates of the whole projection. Quantiles are not additive: the optional
+ * {@code durationSnapshot} replaces the whole duration set and needs the whole projection.
  */
 public final class AggregateDeltaBuilder {
 
@@ -23,7 +25,15 @@ public final class AggregateDeltaBuilder {
     throw new IllegalStateException("Utility class");
   }
 
+  /** Additive changes plus the authoritative {@code durationSnapshot} of {@code after}. */
   public static Map<String, Object> changes(AggregateDto before, AggregateDto after) {
+    Map<String, Object> out = additiveChanges(before, after);
+    out.put("durationSnapshot", durationSnapshot(after.getDurations()));
+    return out;
+  }
+
+  /** Additive changes only: valid when {@code before}/{@code after} aggregate just the changed payments. */
+  public static Map<String, Object> additiveChanges(AggregateDto before, AggregateDto after) {
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("counts", counts(before, after));
     out.put("logicalStates", stateDiff(before.getLogicalStates(), after.getLogicalStates()));
@@ -34,7 +44,6 @@ public final class AggregateDeltaBuilder {
     out.put("matrices", matricesDiff(before, after));
     out.put("anomalies", anomalies(before, after));
     out.put("durations", durationDiff(before.getDurations(), after.getDurations()));
-    out.put("durationSnapshot", durationSnapshot(after.getDurations()));
     return out;
   }
 

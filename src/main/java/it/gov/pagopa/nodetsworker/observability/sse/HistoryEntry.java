@@ -8,9 +8,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * One published change kept in the bounded replay history. Aggregate deltas are recomputed per
- * subscriber from {@code before}/{@code after} (and the signed {@code primitiveChanges});
- * payment deltas are forwarded from {@code paymentChanges}.
+ * One published change kept in the bounded replay history. {@code before}/{@code after} hold only the
+ * payments changed by the publication (their state before the first and after the last change of the
+ * batch; a created payment is missing from {@code before}, a deleted one from {@code after}). Aggregate
+ * deltas are additive, so each subscriber derives its delta from these states alone (plus the signed
+ * {@code primitiveChanges}), whatever its window; payment deltas are forwarded from {@code paymentChanges}.
  */
 public record HistoryEntry(
     long sequence,

@@ -104,4 +104,20 @@ public class SseClient {
     this.lastEvent = event;
     processor.onNext(event);
   }
+
+  /**
+   * End the stream so the client reconnects without a cursor and reloads its snapshot. The stream merges
+   * this processor with endless heartbeats, so completion alone would not end it: the resource turns this
+   * failure into completion.
+   */
+  public void requireResync() {
+    processor.onError(new ResyncRequired());
+  }
+
+  /** Signals that the stream ended because the client must reload its snapshot. */
+  public static final class ResyncRequired extends RuntimeException {
+    public ResyncRequired() {
+      super("SSE resync required", null, false, false);
+    }
+  }
 }

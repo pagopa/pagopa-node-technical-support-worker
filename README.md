@@ -67,8 +67,18 @@ reconnect must refresh instead of restoring expired histories.
 `payment.delta.changes` supports optional `recipientChanges` and `removedRecipientIds`,
 independently of `attemptChanges`. Each recipient change contains `recipientId` plus
 appended `transitions`, a complete `upsert`, or a `patch.timelineIncomplete`.
-Aggregate deltas include signed `recipientStates` and `matrices.recipient` differences,
-with `durationSnapshot` as an authoritative replacement, even when empty.
+Aggregate deltas include signed `recipientStates` and `matrices.recipient` differences.
+`durationSnapshot` is optional: when present it replaces the duration set authoritatively (even
+when empty); when absent the client keeps its previous quantiles and applies the signed
+`durations` differences. The publisher no longer sends it.
+
+The publisher keeps no projection snapshot in memory. Each payment outbox row stores the payment
+state before and after the change (`outbox_event.payment_before/payment_after`, written under the
+payment lock without raw tokens and cleared once published). Every aggregate field except the
+duration quantiles is a sum of per-payment contributions, so the delta of any window, up to the
+full retention, is derived from the changed payments alone. Rows written before these columns existed
+(`payment_state_format` null) still forward their `payment.delta`, but invalidate replay and close the
+aggregate streams so their clients reload the snapshot.
 The generated JSON/YAML OpenAPI describes these SSE data envelopes and strict snapshots;
 missing required recipient support must not be interpreted as an empty success.
 
@@ -107,7 +117,7 @@ exposes one row per (`serviceIdentifier`, `primitive`, `direction`) as `Overview
   to `primitive_warning` (migration `0007`) exactly when a call becomes a warning, with the request
   attributes held in `primitive_call` (`pa_fiscal_code` was added there for this). No payload, token,
   notice number or `sessionId` is stored; the rows follow `observability.retention.days`. Not published
-  via SSE: the console reads the list on demand. List cursors page through a snapshot frozen at the first page (see Pagination below).
+  via SSE: the console reads the list on demand. List cursors page through a snapshot frozen at the first page (see Pagination cursors below).
 * **Publication.** Every counted event bumps the aggregate revision and writes an aggregate-only
   outbox row (`outbox_event.primitive_changes`, signed differences) that `OutboxPublisher` coalesces.
 * **Filters.** `serviceIdentifier`, `psp`, `canale` and `stazione` (and `~unknown`) apply. State, anomaly
@@ -419,15 +429,26 @@ synthetic result tables, including nanoseconds/scalars, cancellation and failure
 ## Pagination cursors
 
 List endpoints (`/api/payments`, `/api/attempts`, `/api/creditors`, `/api/creditors/{pa}/stations`,
-`/api/overview/primitive-warnings`) return `{items,nextCursor,snapshotRevision}`. The first page freezes
-the sorted result list and its aggregate revision in memory; `nextCursor` pages through that snapshot
-even while live traffic bumps the revision, so pages never skip or repeat rows. `snapshotRevision` stays
-the first page's revision: an SSE event with a newer `projectionRevision` means the results changed and the
-first page should be reloaded. Cursors are opaque, bound to caller, path, query, page size and sort
-(`400` otherwise) and expire `observability.cursor.ttl-seconds` (default 300 s) after being issued
-(`410 CURSOR_EXPIRED`). The store is per instance and in memory, bounded to 2048 cursors (the one closest
-to expiry is evicted first, then answers `410`): a cursor only works on the replica that issued it and is
-lost on restart. Each multi-page search keeps its full sorted list alive for the TTL.
+`/api/overview/primitive-warnings`) return `{items,nextCursor,snapshotRevision}`. Cursors are opaque, bound
+to caller, path, query, page size and sort (`400` otherwise) and expire `observability.cursor.ttl-seconds`
+(default 300 s) after being issued (`410 CURSOR_EXPIRED`). The store is per instance and in memory, bounded
+to 2048 cursors (the one closest to expiry is evicted first, then answers `410`): a cursor only works on the
+replica that issued it and is lost on restart. `snapshotRevision` stays the first page's revision: an SSE
+event with a newer `projectionRevision` means the results changed and the first page should be reloaded.
+
+* **Keyset (`/api/payments`, `/api/attempts`).** These lists cover the whole retention, so they are never
+  materialized: filters and the optional `from`/`to` window are applied in the database and each page reads
+  only the `pageSize + 1` rows following the cursor key, in short transactions. Payments are sorted by
+  `(paFiscalCode, noticeNumber)`, attempts by `attemptId`, in the database collation. The cursor stores only
+  the key of the last row served; following pages are read live: no row is repeated, and a row committed
+  or changed between pages appears in a later page when its key sorts after the cursor (and not at all
+  when it sorts before it, until the first page is reloaded). Live updates never cause `410`.
+* **Frozen snapshot (`/api/creditors`, `/api/creditors/{pa}/stations`, `/api/overview/primitive-warnings`).**
+  These lists are short (one row per creditor, station or warning in the window): the first page freezes
+  the sorted result list in memory and `nextCursor` pages through that snapshot even while live traffic
+  bumps the revision, so pages never skip or repeat rows. Each multi-page search keeps its list alive for
+  the TTL. Creditor and station rows are read with one `DISTINCT` query; their metrics load only the
+  payments active in the window.
 
 ## Analytics: activations versus payment outcomes
 
