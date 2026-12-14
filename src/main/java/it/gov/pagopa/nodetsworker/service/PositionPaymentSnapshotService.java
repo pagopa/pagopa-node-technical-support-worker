@@ -12,7 +12,7 @@ import jakarta.inject.Inject;
 public class PositionPaymentSnapshotService {
 
     @Inject
-    NodeSnapshotRouter router;
+    OfflinePositionPaymentSnapshotReaderRouter router;
 
     public PositionPaymentSnapshotDto getByPaymentToken(String paymentToken, String serviceIdentifier) {
 
