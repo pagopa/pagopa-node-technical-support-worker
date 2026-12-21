@@ -57,6 +57,10 @@ public class ConfigCacheUpdatesConsumer {
     event.setCacheVersion(textValue(root, "cacheVersion"));
     event.setVersion(textValue(root, "version"));
     event.setTimestamp(textValue(root, "timestamp"));
+    LOG.infof(
+        "Received API Config cache update event: cacheVersion=%s version=%s",
+        ConfigCacheLogSanitizer.sanitize(event.getCacheVersion()),
+        ConfigCacheLogSanitizer.sanitize(event.getVersion()));
 
     try {
       service.onCacheUpdate(event);

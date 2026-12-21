@@ -38,7 +38,10 @@ public class ConfigCacheService {
 
   void onStart(@Observes StartupEvent event) {
     if (enabled) {
+      LOG.info("Loading API Config cache at startup");
       refresh(null, true);
+    } else {
+      LOG.info("API Config cache reader disabled (apiconfig-cache.reader.enabled=false)");
     }
   }
 
@@ -69,6 +72,10 @@ public class ConfigCacheService {
     try {
       ConfigSnapshot current = snapshot.get();
       if (!startup && !shouldRefresh(event, current)) {
+        LOG.debugf(
+            "API Config cache update skipped, snapshot already current: cacheVersion=%s eventVersion=%s",
+            ConfigCacheLogSanitizer.sanitize(event.getCacheVersion()),
+            ConfigCacheLogSanitizer.sanitize(event.getVersion()));
         return;
       }
 
@@ -93,12 +100,20 @@ public class ConfigCacheService {
       snapshot.set(
           new ConfigSnapshot(
               config.getVersion(), cacheVersion, eventVersion, config, stationMapping));
+      LOG.infof(
+          "API Config cache loaded: trigger=%s apiVersion=%s cacheVersion=%s eventVersion=%s",
+          startup ? "startup" : "event",
+          ConfigCacheLogSanitizer.sanitize(config.getVersion()),
+          ConfigCacheLogSanitizer.sanitize(cacheVersion),
+          ConfigCacheLogSanitizer.sanitize(eventVersion));
     } catch (RuntimeException exception) {
       LOG.warnf(
-          "API Config cache refresh failed: cacheVersion=%s eventVersion=%s failureType=%s",
+          "API Config cache refresh failed: trigger=%s cacheVersion=%s eventVersion=%s failureType=%s message=%s",
+          startup ? "startup" : "event",
           ConfigCacheLogSanitizer.sanitize(event == null ? null : event.getCacheVersion()),
           ConfigCacheLogSanitizer.sanitize(event == null ? null : event.getVersion()),
-          exception.getClass().getSimpleName());
+          exception.getClass().getSimpleName(),
+          ConfigCacheLogSanitizer.sanitize(exception.getMessage()));
     } finally {
       refreshLock.unlock();
     }

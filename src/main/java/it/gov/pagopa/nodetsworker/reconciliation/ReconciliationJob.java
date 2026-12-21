@@ -18,8 +18,8 @@ public class ReconciliationJob {
     @Inject
     ReconciliationService service;
 
-    @Scheduled(every = "{reconciliation.interval:5m}",
-            concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+//    @Scheduled(every = "{reconciliation.interval:5m}",
+//            concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void reconcile() {
         for (ReconciliationNode node : ReconciliationNode.values()) {
             if (!config.getOptionalValue(node.enabledProperty(), Boolean.class).orElse(false)) {
