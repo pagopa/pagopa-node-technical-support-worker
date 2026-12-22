@@ -42,17 +42,6 @@ public class ConfigCacheUpdatesConsumer {
       return;
     }
 
-    for (String field : KNOWN_FIELDS) {
-      JsonNode value = root.get(field);
-      if (value != null && !value.isNull() && !value.isTextual()) {
-        LOG.warnf(
-            "Ignoring API Config cache update: field=%s expected=string-or-null received=%s",
-            field,
-            value.getNodeType());
-        return;
-      }
-    }
-
     CacheUpdateEvent event = new CacheUpdateEvent();
     event.setCacheVersion(textValue(root, "cacheVersion"));
     event.setVersion(textValue(root, "version"));

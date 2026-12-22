@@ -73,7 +73,9 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
     }
 
     String stationIp = text(station.connection(), "ip");
-    if (directIp != null && !directIp.isBlank() && directIp.equals(stationIp)) {
+    String pofPath = text(station.servicePof(), "path");
+    boolean pofViaForwarder = pofPath != null && pofPath.contains("forward");
+    if (directIp != null && !directIp.isBlank() && directIp.equals(stationIp) && !pofViaForwarder) {
       return postDirect(station, xml);
     }
     return postForwarded(station, xml);
@@ -83,8 +85,8 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
     String protocol = text(station.connection(), "protocol");
     String host = text(station.connection(), "ip");
     int port = integer(station.connection(), "port", "station connection");
-    String servicePath = text(station.service(), "path");
-    if (protocol == null || !(protocol.equals("http") || protocol.equals("https"))) {
+    String servicePath = text(station.servicePof(), "path");
+    if (protocol == null || !(protocol.equalsIgnoreCase("http") || protocol.equalsIgnoreCase("https"))) {
       throw new IllegalArgumentException("Invalid station connection protocol");
     }
     if (host == null || hasControlCharacter(host)) {
@@ -94,11 +96,21 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
       throw new IllegalArgumentException("Invalid station connection port");
     }
     if (servicePath == null || servicePath.isBlank() || hasControlCharacter(servicePath)) {
-      throw new IllegalArgumentException("Invalid station service path");
+      throw new IllegalArgumentException("Invalid station service_pof path");
     }
     String normalizedPath = servicePath.replaceFirst("^/+", "");
     try {
-      URI uri = new URI(protocol, null, host, port, "/" + normalizedPath, null, null);
+      // Lower-case the scheme: the Vert.x-based client only enables TLS for a lower-case "https",
+      // so an upper-case "HTTPS" would send plain HTTP to the TLS port (answered with 400).
+      URI uri =
+          new URI(
+              protocol.toLowerCase(java.util.Locale.ROOT),
+              null,
+              host,
+              port,
+              "/" + normalizedPath,
+              null,
+              null);
       if (uri.getHost() == null) {
         throw new IllegalArgumentException("Invalid station connection host");
       }
@@ -142,7 +154,7 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
       String url, String xml, String targetHost, String targetPort, String targetPath) {
     try (Response response =
         request(url, targetHost, targetPort, targetPath)
-            .post(Entity.entity(xml, MediaType.APPLICATION_XML_TYPE))) {
+            .post(Entity.entity(xml, MediaType.TEXT_XML))) {
       int status = response.getStatus();
       if (status < 200 || status >= 300) {
         throw new IllegalStateException(
@@ -157,7 +169,7 @@ public class PaVerifyPaymentNoticeHttpClient implements AutoCloseable {
   private jakarta.ws.rs.client.Invocation.Builder request(
       String url, String targetHost, String targetPort, String targetPath) {
     jakarta.ws.rs.client.Invocation.Builder request =
-        client.target(url).request();
+        client.target(url).request().header("SOAPAction", "paVerifyPaymentNotice");
     if (targetHost != null) {
       request
           .header("Ocp-Apim-Subscription-Key", forwarderSubscriptionKey)

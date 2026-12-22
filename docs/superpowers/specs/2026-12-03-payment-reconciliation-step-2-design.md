@@ -36,7 +36,7 @@ Resolve the station from the current `ConfigSnapshot`:
    or aux digits `4` through `9` are invalid and fail the lookup.
 3. Use the resulting station code to look up the station in `configData.stations`.
 4. Read `broker_code`, `connection.protocol`, `connection.ip`,
-   `connection.port`, `service.path`, and `service_pof.target_host`,
+   `connection.port`, `service_pof.path`, and `service_pof.target_host`,
    `service_pof.target_port`, `service_pof.target_path` from that station as
    needed by the selected route.
 
@@ -52,8 +52,8 @@ body as `application/xml`.
 
 - **Direct:** only when `reconciliation.direct-connection-ip` is non-blank and
   equals `connection.ip`, POST to
-  `connection.protocol://connection.ip:connection.port/service.path`. Require
-  protocol, host, port, and service path. Treat `service.path` as a relative
+  `connection.protocol://connection.ip:connection.port/service_pof.path`.
+  Require protocol, host, port, and `service_pof.path`. Treat it as a relative
   path; remove leading slashes before joining it to the authority with exactly
   one slash, while preserving its internal and trailing path characters.
 - **Forwarder:** otherwise POST to

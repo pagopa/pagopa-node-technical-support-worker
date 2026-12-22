@@ -125,7 +125,9 @@ class PaVerifyPaymentNoticeHttpClientTest {
     AtomicReference<String> requestPath = new AtomicReference<>();
     AtomicReference<String> requestContentType = new AtomicReference<>();
     AtomicReference<String> requestBody = new AtomicReference<>();
+    AtomicReference<String> soapAction = new AtomicReference<>();
     try (TestServer server = new TestServer(exchange -> {
+      soapAction.set(exchange.getRequestHeaders().getFirst("SOAPAction"));
       requestPath.set(exchange.getRequestURI().getPath());
       requestContentType.set(exchange.getRequestHeaders().getFirst("Content-Type"));
       requestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
@@ -139,7 +141,8 @@ class PaVerifyPaymentNoticeHttpClientTest {
     }
 
     assertEquals("/soap/verify", requestPath.get());
-    assertEquals("application/xml", requestContentType.get());
+    assertTrue(requestContentType.get().startsWith("text/xml"));
+    assertEquals("paVerifyPaymentNotice", soapAction.get());
     assertEquals(XML, requestBody.get());
   }
 
@@ -205,7 +208,7 @@ class PaVerifyPaymentNoticeHttpClientTest {
         "{\"ip\":\"127.0.0.1\",\"port\":1234}",
         "{\"protocol\":\"http\",\"ip\":\"bad host\",\"port\":1234}",
         "{\"protocol\":\"http\",\"ip\":\"127.0.0.1\"}")) {
-      ResolvedStation station = station(connection, "{\"path\":\"/verify\"}", "{}");
+      ResolvedStation station = station(connection, "{}", "{\"path\":\"/verify\"}");
       assertConfigError(
           () -> client(station.connection().path("ip").asText(), "", "", 1_000, 1_000),
           station,
@@ -216,7 +219,7 @@ class PaVerifyPaymentNoticeHttpClientTest {
     assertConfigError(
         () -> client("127.0.0.1", "", "", 1_000, 1_000),
         missingPath,
-        "station service path");
+        "service_pof path");
   }
 
   @Test
@@ -271,9 +274,11 @@ class PaVerifyPaymentNoticeHttpClientTest {
     AtomicReference<String> hostUrl = new AtomicReference<>();
     AtomicReference<String> hostPort = new AtomicReference<>();
     AtomicReference<String> hostPath = new AtomicReference<>();
+    AtomicReference<String> soapAction = new AtomicReference<>();
     try (TestServer server = new TestServer(exchange -> {
       requestPath.set(exchange.getRequestURI().getPath());
       requestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+      soapAction.set(exchange.getRequestHeaders().getFirst("SOAPAction"));
       subscriptionKey.set(exchange.getRequestHeaders().getFirst("Ocp-Apim-Subscription-Key"));
       hostUrl.set(exchange.getRequestHeaders().getFirst("X-Host-Url"));
       hostPort.set(exchange.getRequestHeaders().getFirst("X-Host-Port"));
@@ -291,6 +296,7 @@ class PaVerifyPaymentNoticeHttpClientTest {
     assertEquals("https://station.example", hostUrl.get());
     assertEquals("8443", hostPort.get());
     assertEquals("/pof/verify", hostPath.get());
+    assertEquals("paVerifyPaymentNotice", soapAction.get());
   }
 
   private static void assertConfigProperty(
@@ -371,8 +377,8 @@ class PaVerifyPaymentNoticeHttpClientTest {
   private static ResolvedStation station(String ip, int port, String path) {
     return station(
         "{\"protocol\":\"http\",\"ip\":\"" + ip + "\",\"port\":" + port + "}",
-        "{\"path\":\"" + path + "\"}",
-        "{}");
+        "{}",
+        "{\"path\":\"" + path + "\"}");
   }
 
   private static ResolvedStation station(

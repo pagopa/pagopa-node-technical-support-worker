@@ -7,6 +7,8 @@ import org.w3c.dom.Element;
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -57,6 +59,16 @@ class PaVerifyPaymentNoticeXmlTest {
     }
 
     @Test
+    void buildsRequestFieldsInXsdSequenceOrder() throws Exception {
+        Document document = parse(PaVerifyPaymentNoticeXml.buildRequest("77777777777", "broker", "station", "302000000000000001"));
+        Element request = firstChild(firstChild(document.getDocumentElement(), "Body"), "paVerifyPaymentNoticeReq");
+
+        assertEquals(List.of("idPA", "idBrokerPA", "idStation", "qrCode"), childNames(request));
+        assertEquals(List.of("fiscalCode", "noticeNumber"), childNames(firstChild(request, "qrCode")));
+        assertEquals("soapenv", document.getDocumentElement().getPrefix());
+    }
+
+    @Test
     void parsesDuplicatePaymentNoticeFaultCode() {
         assertEquals("PAA_PAGAMENTO_DUPLICATO",
                 PaVerifyPaymentNoticeXml.parseResponse(response("KO",
@@ -80,6 +92,64 @@ class PaVerifyPaymentNoticeXmlTest {
     @Test
     void parsesOkWithoutFaultAsNull() {
         assertNull(PaVerifyPaymentNoticeXml.parseResponse(response("OK", "")));
+    }
+
+    @Test
+    void parsesRealOkResponseWithSoapHeaderAndPaymentDetails() {
+        String xml = """
+                <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:paf="http://pagopa-api.pagopa.gov.it/pa/paForNode.xsd">
+                    <soapenv:Header/>
+                    <soapenv:Body>
+                        <paf:paVerifyPaymentNoticeRes>
+                            <outcome>OK</outcome>
+                            <paymentList>
+                                <paymentOptionDescription>
+                                    <amount>50.35</amount>
+                                    <options>EQ</options>
+                                    <dueDate>2030-07-31</dueDate>
+                                    <detailDescription>pagamentoTest</detailDescription>
+                                    <allCCP>true</allCCP>
+                                </paymentOptionDescription>
+                            </paymentList>
+                            <paymentDescription>Pagamento di Test - Mocker</paymentDescription>
+                            <fiscalCodePA>15376371009</fiscalCodePA>
+                            <companyName>companyName</companyName>
+                            <officeName>officeName</officeName>
+                        </paf:paVerifyPaymentNoticeRes>
+                    </soapenv:Body>
+                </soapenv:Envelope>
+                """;
+
+        assertNull(PaVerifyPaymentNoticeXml.parseResponse(xml));
+    }
+
+    @Test
+    void parsesKoResponseWithXmlDeclarationAndSoapHeader() {
+        String xml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <soapenv:Envelope xmlns:soapenv="%s" xmlns:paf="%s">
+                  <soapenv:Header><anything xmlns="urn:x">ignored</anything></soapenv:Header>
+                  <soapenv:Body>
+                    <paf:paVerifyPaymentNoticeRes>
+                      <outcome>KO</outcome>
+                      <fault>
+                        <faultCode>PAA_PAGAMENTO_DUPLICATO</faultCode>
+                        <faultString>duplicato</faultString>
+                        <id>15376371009</id>
+                      </fault>
+                    </paf:paVerifyPaymentNoticeRes>
+                  </soapenv:Body>
+                </soapenv:Envelope>
+                """.formatted(SOAP_NS, PA_NS);
+
+        assertEquals("PAA_PAGAMENTO_DUPLICATO", PaVerifyPaymentNoticeXml.parseResponse(xml));
+    }
+
+    @Test
+    void rejectsWrongRootElement() {
+        assertInvalidResponse("""
+                <Body xmlns="%s"><paVerifyPaymentNoticeRes xmlns="%s"><outcome xmlns="">OK</outcome></paVerifyPaymentNoticeRes></Body>
+                """.formatted(SOAP_NS, PA_NS));
     }
 
     @Test
@@ -194,6 +264,16 @@ class PaVerifyPaymentNoticeXmlTest {
             }
         }
         throw new AssertionError("Missing child " + localName);
+    }
+
+    private static List<String> childNames(Element parent) {
+        List<String> names = new ArrayList<>();
+        for (var child = parent.getFirstChild(); child != null; child = child.getNextSibling()) {
+            if (child instanceof Element element) {
+                names.add(element.getLocalName());
+            }
+        }
+        return names;
     }
 
     private static String childText(Element parent, String localName) {
