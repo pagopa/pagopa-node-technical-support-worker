@@ -166,7 +166,7 @@ class PaVerifyPaymentNoticeStatusLookupTest {
 
   private static PaymentToReconcile payment() {
     return new PaymentToReconcile(
-        1L, PA_FISCAL_CODE, NOTICE_ID, "PENDING", Instant.EPOCH, "reference", "token", "test");
+        1L, PA_FISCAL_CODE, NOTICE_ID, "PENDING", Instant.EPOCH, "reference", "token", "test", 3L);
   }
 
   private static String response(String outcome, String faultCode) {

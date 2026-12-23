@@ -76,7 +76,7 @@ class ReconciliationServiceTest {
                         throw new IllegalStateException("follow-up down");
                     }
                 },
-                START, List.of("NOTIFIED", "NOTICE_SENT"), "PAA_PAGAMENTO_DUPLICATO");
+                START, List.of("NOTIFIED", "NOTICE_SENT"), "PAA_PAGAMENTO_DUPLICATO", 10L);
     }
 
     private void runOnce() {

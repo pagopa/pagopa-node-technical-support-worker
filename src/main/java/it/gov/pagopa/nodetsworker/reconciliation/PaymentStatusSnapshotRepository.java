@@ -59,7 +59,9 @@ public class PaymentStatusSnapshotRepository {
                             resultSet.getTimestamp("inserted_timestamp").toInstant(),
                             resultSet.getString("creditor_reference_id"),
                             resultSet.getString("payment_token"),
-                            resultSet.getString("inserted_by")));
+                            resultSet.getString("inserted_by"),
+                            0L
+                            ));
                 }
             }
             return payments;

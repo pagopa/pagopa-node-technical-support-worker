@@ -31,6 +31,7 @@ public class ReconciliationService {
     private final Instant startTimestamp;
     private final List<String> statuses;
     private final String triggerStatusCode;
+    private final Long maxAttempts;
 
     private final ReconciliationCheckpointRepository checkpoints = new ReconciliationCheckpointRepository();
     private final ReconciliationItemRepository items = new ReconciliationItemRepository();
@@ -43,13 +44,15 @@ public class ReconciliationService {
             @ConfigProperty(name = "reconciliation.start-timestamp") Instant startTimestamp,
             @ConfigProperty(name = "reconciliation.statuses", defaultValue = "NOTIFIED,NOTICE_SENT")
             List<String> statuses,
-            @ConfigProperty(name = "reconciliation.step3-trigger-status-code") String triggerStatusCode) {
+            @ConfigProperty(name = "reconciliation.step3-trigger-status-code") String triggerStatusCode,
+            @ConfigProperty(name = "reconciliation.step2-max-attempts") Long maxAttempts) {
         this.datasources = datasources;
         this.statusLookup = statusLookup;
         this.followUp = followUp;
         this.startTimestamp = startTimestamp;
         this.statuses = statuses;
         this.triggerStatusCode = triggerStatusCode;
+        this.maxAttempts = maxAttempts;
     }
 
     /** Runs the node when its offline datasource is active. */
@@ -127,11 +130,19 @@ public class ReconciliationService {
             throws SQLException {
         if (item.step2Pending()) {
             String statusCode = statusLookup.fetchStatusCode(node, item.payment());
+            // PAA_PAGAMENTO_DUPLICATO -> then step 3
+
             if (triggerStatusCode.equals(statusCode)) {
                 items.markStep2Done(connection, item.id(), statusCode);
                 return true;
             }
-            items.delete(connection, item.id());
+
+            if (item.payment().attempts() >= this.maxAttempts) {
+                items.delete(connection, item.id());
+            }
+            else {
+                items.recordFailure(connection, item.id(), String.format("Retry step2 due to statusCode [%s]", (statusCode != null) ? statusCode : "PAYABLE"));
+            }
             return false;
         }
         followUp.execute(node, item.payment());

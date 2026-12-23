@@ -34,7 +34,7 @@ public class ApimCacheFollowUpAction implements FollowUpAction {
     requireValue(payment.paymentToken(), "payment_token");
 
     delete("nodo_*_" + payment.paFiscalCode() + "_" + payment.noticeId());
-    delete("nodo_*_" + payment.paymentToken());
+    delete("nodo_" + payment.paymentToken());
   }
 
   private void delete(String key) {

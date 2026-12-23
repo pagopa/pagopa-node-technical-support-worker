@@ -10,5 +10,7 @@ public record PaymentToReconcile(
         Instant insertedTimestamp,
         String creditorReferenceId,
         String paymentToken,
-        String insertedBy) {
+        String insertedBy,
+        Long attempts
+) {
 }

@@ -20,7 +20,7 @@ public class ReconciliationItemRepository {
 
     private static final String CLAIM = """
             SELECT id, pa_fiscal_code, notice_id, payment_token, creditor_reference_id, snapshot_id,
-                   snapshot_status, snapshot_inserted_ts, inserted_by, step2_state, step3_state
+                   snapshot_status, snapshot_inserted_ts, inserted_by, step2_state, step3_state, attempts
             FROM reconciliation_item
             WHERE node = ? AND id > ? AND (step2_state = 'PENDING' OR step3_state = 'PENDING')
             ORDER BY id
@@ -82,7 +82,9 @@ public class ReconciliationItemRepository {
                         resultSet.getTimestamp("snapshot_inserted_ts").toInstant(),
                         resultSet.getString("creditor_reference_id"),
                         resultSet.getString("payment_token"),
-                        resultSet.getString("inserted_by"));
+                        resultSet.getString("inserted_by"),
+                        resultSet.getLong("attempts")
+                        );
                 return Optional.of(new ReconciliationItem(resultSet.getLong("id"), payment,
                         resultSet.getString("step2_state"), resultSet.getString("step3_state")));
             }

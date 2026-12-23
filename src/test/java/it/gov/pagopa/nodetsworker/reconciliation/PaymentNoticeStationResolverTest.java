@@ -165,7 +165,7 @@ class PaymentNoticeStationResolverTest {
   private static PaymentNoticeStationResolver.ResolvedStation resolve(
       ConfigSnapshot snapshot, String noticeId, String creditorCode) {
     return RESOLVER.resolve(snapshot, new PaymentToReconcile(
-        1L, creditorCode, noticeId, "PENDING", Instant.EPOCH, "reference", "token", "test"));
+        1L, creditorCode, noticeId, "PENDING", Instant.EPOCH, "reference", "token", "test", 3L));
   }
 
   private static ConfigSnapshot snapshot() {
