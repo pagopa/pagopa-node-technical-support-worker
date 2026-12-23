@@ -62,7 +62,11 @@ class ReconciliationServiceTest {
         followedUp = new ArrayList<>();
         failingLookups = new java.util.HashSet<>();
         failingFollowUps = new java.util.HashSet<>();
-        service = new ReconciliationService(null,
+        service = service(10L);
+    }
+
+    private ReconciliationService service(long maxAttempts) {
+        return new ReconciliationService(null,
                 (node, p) -> {
                     lookedUp.add(p.id());
                     if (failingLookups.contains(p.id())) {
@@ -76,8 +80,11 @@ class ReconciliationServiceTest {
                         throw new IllegalStateException("follow-up down");
                     }
                 },
-                START, List.of("NOTIFIED", "NOTICE_SENT"), "PAA_PAGAMENTO_DUPLICATO", 10L);
+                START, List.of("NOTIFIED", "NOTICE_SENT"), "PAA_PAGAMENTO_DUPLICATO", maxAttempts);
     }
+
+    private static final String RETRY_N4 = "WHERE snapshot_id = 5 AND step2_state = 'PENDING' AND attempts = %d "
+            + "AND last_error = 'Retry step2 due to statusCode [PAA_PAGAMENTO_SCONOSCIUTO]'";
 
     private void runOnce() {
         service.ingest(NODE, dataSource);
@@ -111,6 +118,33 @@ class ReconciliationServiceTest {
 
         assertEquals(List.of(2L, 5L), lookedUp);
         assertEquals(List.of(2L), followedUp);
+        // Only the item whose step 2 did not match the trigger is left, queued for a retry.
+        assertEquals(1, count(""));
+        assertEquals(1, count(RETRY_N4.formatted(1)));
+    }
+
+    @Test
+    void nonTriggerStatusIsRetriedUntilMaxAttemptsThenDeleted() throws SQLException {
+        service = service(2L);
+
+        runOnce();
+        assertEquals(1, count(RETRY_N4.formatted(1)));
+        service.processQueue(NODE, dataSource);
+        assertEquals(1, count(RETRY_N4.formatted(2)));
+        service.processQueue(NODE, dataSource);
+
+        assertEquals(0, count(""));
+        assertEquals(3, lookedUp.stream().filter(id -> id == 5L).count());
+        assertEquals(List.of(2L), followedUp);
+    }
+
+    @Test
+    void zeroMaxAttemptsDeletesNonTriggerItemsAtOnce() throws SQLException {
+        service = service(0L);
+
+        runOnce();
+
+        assertEquals(List.of(2L, 5L), lookedUp);
         assertEquals(0, count(""));
     }
 
@@ -121,7 +155,9 @@ class ReconciliationServiceTest {
 
         runOnce();
 
-        assertTrue(lookedUp.isEmpty());
+        // Nothing new is extracted: only the queued step 2 retry is looked up again.
+        assertEquals(List.of(5L), lookedUp);
+        assertEquals(1, count(""));
         try (var c = dataSource.getConnection(); var s = c.createStatement();
              var rs = s.executeQuery("SELECT last_inserted_timestamp FROM reconciliation_checkpoint")) {
             rs.next();
@@ -136,18 +172,20 @@ class ReconciliationServiceTest {
 
         runOnce();
 
-        assertEquals(1, count(""));
-        assertEquals(1, count("WHERE step2_state = 'PENDING' AND attempts = 1 AND last_error = "
+        assertEquals(2, count(""));
+        assertEquals(1, count("WHERE snapshot_id = 2 AND step2_state = 'PENDING' AND attempts = 1 AND last_error = "
                 + "'java.lang.IllegalStateException: SOAP transport failure'"));
+        assertEquals(1, count(RETRY_N4.formatted(1)));
         assertTrue(followedUp.isEmpty());
 
         failingLookups.clear();
         lookedUp.clear();
         service.processQueue(NODE, dataSource);
 
-        assertEquals(List.of(2L), lookedUp);
+        assertEquals(List.of(2L, 5L), lookedUp);
         assertEquals(List.of(2L), followedUp);
-        assertEquals(0, count(""));
+        assertEquals(1, count(""));
+        assertEquals(1, count(RETRY_N4.formatted(2)));
     }
 
     @Test
@@ -161,9 +199,10 @@ class ReconciliationServiceTest {
         failingFollowUps.clear();
         service.processQueue(NODE, dataSource);
 
-        assertTrue(lookedUp.isEmpty());
+        assertEquals(List.of(5L), lookedUp);
         assertEquals(List.of(2L, 2L), followedUp);
-        assertEquals(0, count(""));
+        assertEquals(1, count(""));
+        assertEquals(1, count(RETRY_N4.formatted(2)));
     }
 
     @Test
