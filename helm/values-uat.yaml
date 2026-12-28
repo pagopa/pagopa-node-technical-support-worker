@@ -116,6 +116,13 @@ microservice-chart: &microservice-chart
     APICONFIG_URL: "https://api.uat.platform.pagopa.it/apiconfig/auth/api/v1"
     APICONFIG_CACHE_URL: "https://api.uat.platform.pagopa.it/api-config-cache/p/v1"
     QUARKUS_DATASOURCE_METRICS_ENABLED: "false"
+    RECONCILIATION_INTERVAL: "5m"
+    RECONCILIATION_START_TIMESTAMP: "2026-12-01T00:00:00Z"
+    RECONCILIATION_DIRECT_CONNECTION_IP: "api.uat.platform.pagopa.it"
+    RECONCILIATION_FORWARDER_URL: "https://api.uat.platform.pagopa.it/pagopa-node-forwarder/api/v1"
+    RECONCILIATION_APIM_CACHE_URL: "https://api.uat.platform.pagopa.it/apim-cache/v1"
+    RECONCILIATION_NDP001_ENABLED: "false"
+    RECONCILIATION_NDP004_ENABLED: "false"
   envFieldRef:
     APP_NAME: "metadata.labels['app.kubernetes.io/instance']"
     APP_VERSION: "metadata.labels['app.kubernetes.io/version']"
@@ -135,6 +142,8 @@ microservice-chart: &microservice-chart
     OBSERVABILITY_CHECKPOINT_STORAGE_CONNECTION_STRING: "nodo-observability-storage-account-connection-string"
     APICONFIG_SUBSCRIPTION_KEY: "apiconfig-auth-product-subscription-key"
     APICONFIG_CACHE_SUBSCRIPTION_KEY: "cfg-for-node-subscription-key"
+    RECONCILIATION_FORWARDER_SUBSCRIPTION_KEY: "node-forwarder-subscription-key-string"
+    RECONCILIATION_APIM_CACHE_SUBSCRIPTION_KEY: "apim-cache-subscription-key"
   keyvault:
     name: "pagopa-u-nodo-kv"
     tenantId: "7788edaf-0346-4068-9d79-c868aed15b3d"
@@ -161,6 +170,10 @@ node-technical-support:
   ingress:
     !!merge <<: *ingress
     path: /pagopa-nodo-technical-support-service/(.*)
+  envConfig:
+    !!merge <<: *envConfig
+    RECONCILIATION_NDP001_ENABLED: "true"
+    RECONCILIATION_NDP004_ENABLED: "false"
 nodo-observability:
   !!merge <<: *microservice-chart
   fullnameOverride: "nodo-observability"
@@ -180,8 +193,8 @@ nodo-observability:
   envConfig:
     !!merge <<: *envConfig
     JAVA_OPTS: "-XX:-UseBASE64Intrinsics -XX:MaxRAMPercentage=70"
-    OFFLINE_NDP004_DATASOURCE_ENABLED: "true"
     OFFLINE_NDP001_DATASOURCE_ENABLED: "true"
+    OFFLINE_NDP004_DATASOURCE_ENABLED: "true"
     ONLINE_NDP001_DATASOURCE_ENABLED: "true"
     ONLINE_NDP004_DATASOURCE_ENABLED: "true"
     OBSERVABILITY_DATASOURCE_ENABLED: "true"
