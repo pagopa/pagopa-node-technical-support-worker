@@ -37,3 +37,4 @@ replay_pid*
 /.worktrees/
 /node-techical-support-worker.iml
 /env.ts.dev
+/env.ts.uat

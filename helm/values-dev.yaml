@@ -172,7 +172,8 @@ node-technical-support:
     path: /pagopa-nodo-technical-support-service/(.*)
   envConfig:
     !!merge <<: *envConfig
-    RECONCILIATION_NDP001_ENABLED: "true"
+    APICONFIG_CACHE_READER_ENABLED: "true"
+    RECONCILIATION_NDP001_ENABLED: "false"
     RECONCILIATION_NDP004_ENABLED: "false"
 nodo-observability:
   !!merge <<: *microservice-chart
