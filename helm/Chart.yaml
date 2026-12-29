@@ -2,8 +2,8 @@ apiVersion: v2
 name: pagopa-tech-support-api
 description: Technical support api
 type: application
-version: "0.108.0"
-appVersion: "1.3.7-PAGOPA-3891-housekeeping"
+version: "0.109.0"
+appVersion: "1.3.8-PAGOPA-3891-housekeeping"
 dependencies:
   - name: microservice-chart
     version: 8.9.1
