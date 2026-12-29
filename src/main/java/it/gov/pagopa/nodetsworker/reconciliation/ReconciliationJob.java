@@ -1,5 +1,6 @@
 package it.gov.pagopa.nodetsworker.reconciliation;
 
+import it.gov.pagopa.nodetsworker.observability.apiconfig.cache.ConfigCacheService;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -16,11 +17,18 @@ public class ReconciliationJob {
     Config config;
 
     @Inject
+    ConfigCacheService configCache;
+
+    @Inject
     ReconciliationService service;
 
     @Scheduled(every = "{reconciliation.interval:5m}",
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void reconcile() {
+        if (configCache.current().isEmpty()) {
+            LOG.debug("Reconciliation skipped: API Config snapshot is not available yet");
+            return;
+        }
         for (ReconciliationNode node : ReconciliationNode.values()) {
             if (!config.getOptionalValue(node.enabledProperty(), Boolean.class).orElse(false)) {
                 continue;
