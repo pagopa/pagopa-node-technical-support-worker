@@ -96,7 +96,7 @@ public class ConfigCacheService {
 
       CreditorInstitutionStationsMapping stationMapping =
           CreditorInstitutionStationsMappingFactory.create(
-              config.getCreditorInstitutionStations());
+              config.getCreditorInstitutionStations(), config.getStations());
       snapshot.set(
           new ConfigSnapshot(
               config.getVersion(), cacheVersion, eventVersion, config, stationMapping));

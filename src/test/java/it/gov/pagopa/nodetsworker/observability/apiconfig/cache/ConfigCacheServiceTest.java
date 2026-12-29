@@ -64,9 +64,10 @@ class ConfigCacheServiceTest {
   @Test
   void snapshotExposesTypedStationMappingWithDirectJsonShape() throws Exception {
     when(client.cache(anyList())).thenReturn(configFromJson("""
-        {"version":"api-1","creditorInstitutionStations":{
-          "station":{"creditor_institution_code":"ci","station_code":"station","aux_digit":1}
-        }}
+        {"version":"api-1","stations":{"station":{"enabled":true}},
+         "creditorInstitutionStations":{
+           "station":{"creditor_institution_code":"ci","station_code":"station","aux_digit":1}
+         }}
         """));
     ConfigCacheService service = new ConfigCacheService(client, true);
     service.onStart(null);
@@ -85,10 +86,79 @@ class ConfigCacheServiceTest {
   }
 
   @Test
+  void derivesMappingsOnlyForStationsWithBooleanEnabledTrue() throws Exception {
+    when(client.cache(anyList())).thenReturn(configFromJson("""
+        {
+          "version":"api-1",
+          "stations":{
+            "enabled":{"enabled":true},
+            "disabled":{"enabled":false},
+            "without-enabled":{},
+            "string-enabled":{"enabled":"true"}
+          },
+          "creditorInstitutionStations":{
+            "enabled":{"creditor_institution_code":"ci","station_code":"enabled","aux_digit":1},
+            "disabled":{"creditor_institution_code":"ci","station_code":"disabled","aux_digit":2},
+            "missing":{"creditor_institution_code":"ci","station_code":"missing","aux_digit":3},
+            "without-enabled":{"creditor_institution_code":"ci","station_code":"without-enabled","aux_digit":4},
+            "string-enabled":{"creditor_institution_code":"ci","station_code":"string-enabled","aux_digit":5}
+          }
+        }
+        """));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+
+    service.onStart(null);
+
+    assertEquals(
+        Map.of("ci", Map.of("1", "enabled")),
+        ((CreditorInstitutionStationsMapping) stationMapping(service.current().orElseThrow()))
+            .asMap());
+  }
+
+  @Test
+  void ignoresDisabledAndUnresolvedStationsWhenCheckingMappingConflicts() throws Exception {
+    when(client.cache(anyList())).thenReturn(configFromJson("""
+        {
+          "version":"api-1",
+          "stations":{
+            "enabled":{"enabled":true},
+            "disabled":{"enabled":false}
+          },
+          "creditorInstitutionStations":{
+            "enabled":{"creditor_institution_code":"ci","station_code":"enabled","aux_digit":1},
+            "disabled":{"creditor_institution_code":"ci","station_code":"disabled","aux_digit":1},
+            "missing":{"creditor_institution_code":"ci","station_code":"missing","aux_digit":1}
+          }
+        }
+        """));
+    ConfigCacheService service = new ConfigCacheService(client, true);
+
+    service.onStart(null);
+
+    assertTrue(service.current().isPresent());
+    assertEquals(
+        Map.of("ci", Map.of("1", "enabled")),
+        ((CreditorInstitutionStationsMapping) stationMapping(service.current().orElseThrow()))
+            .asMap());
+  }
+
+  @Test
   void startupBuildsImmutableStationMappingOnceFromValidSourceRecords() throws Exception {
     String json = """
         {
           "version":"api-1",
+          "stations":{
+            "station-null":{"enabled":true},
+            "station-zero":{"enabled":true},
+            "station-one":{"enabled":true},
+            "station-two":{"enabled":true},
+            "station-three":{"enabled":true},
+            "station-large":{"enabled":true},
+            "station-decimal-seg":{"enabled":true},
+            "station-exponent-app":{"enabled":true},
+            "station-negative-seg":{"enabled":true},
+            "station-string-app":{"enabled":true}
+          },
           "creditorInstitutionStations":{
             "null-aux":{"creditor_institution_code":"ci","station_code":"station-null","segregation_code":1,"application_code":2,"aux_digit":null},
             "zero-aux":{"creditor_institution_code":"ci","station_code":"station-zero","segregation_code":4,"application_code":3,"aux_digit":0},
@@ -148,6 +218,10 @@ class ConfigCacheServiceTest {
     when(client.cache(anyList())).thenReturn(configFromJson("""
         {
           "version":"api-1",
+          "stations":{
+            "station-a":{"enabled":true},
+            "station-b":{"enabled":true}
+          },
           "creditorInstitutionStations":{
             "first":{"creditor_institution_code":"ci-1","station_code":"station-a","segregation_code":4,"application_code":3,"aux_digit":0},
             "duplicate":{"creditor_institution_code":"ci-1","station_code":"station-a","segregation_code":4,"application_code":3,"aux_digit":0},
@@ -172,6 +246,12 @@ class ConfigCacheServiceTest {
     when(client.cache(anyList())).thenReturn(configFromJson("""
         {
           "version":"api-1",
+          "stations":{
+            "station-missing-segregation":{"enabled":true},
+            "station-null-segregation":{"enabled":true},
+            "station-missing-application":{"enabled":true},
+            "station-null-application":{"enabled":true}
+          },
           "creditorInstitutionStations":{
             "missing-segregation":{"creditor_institution_code":"ci","station_code":"station-missing-segregation","application_code":7,"aux_digit":0},
             "null-segregation":{"creditor_institution_code":"ci","station_code":"station-null-segregation","segregation_code":null,"application_code":8,"aux_digit":0},
@@ -200,15 +280,18 @@ class ConfigCacheServiceTest {
   void conflictingStationMappingsRetainPublishedSnapshotAndLogWarning() throws Exception {
     when(client.cache(anyList()))
         .thenReturn(configFromJson("""
-            {"version":"api-1","creditorInstitutionStations":{
-              "first":{"creditor_institution_code":"ci","station_code":"station-a","aux_digit":1}
-            }}
+            {"version":"api-1","stations":{"station-a":{"enabled":true}},
+             "creditorInstitutionStations":{
+               "first":{"creditor_institution_code":"ci","station_code":"station-a","aux_digit":1}
+             }}
             """))
         .thenReturn(configFromJson("""
-            {"version":"api-2","creditorInstitutionStations":{
-              "first":{"creditor_institution_code":"ci","station_code":"station-a","aux_digit":1},
-              "conflict":{"creditor_institution_code":"ci","station_code":"station-b","aux_digit":1}
-            }}
+            {"version":"api-2",
+             "stations":{"station-a":{"enabled":true},"station-b":{"enabled":true}},
+             "creditorInstitutionStations":{
+               "first":{"creditor_institution_code":"ci","station_code":"station-a","aux_digit":1},
+               "conflict":{"creditor_institution_code":"ci","station_code":"station-b","aux_digit":1}
+             }}
             """));
     ConfigCacheService service = new ConfigCacheService(client, true);
     service.onStart(null);
@@ -227,10 +310,12 @@ class ConfigCacheServiceTest {
   @Test
   void conflictingStartupMappingLeavesSnapshotEmptyAndLogsWarning() throws Exception {
     when(client.cache(anyList())).thenReturn(configFromJson("""
-        {"version":"api-1","creditorInstitutionStations":{
-          "first":{"creditor_institution_code":"ci","station_code":"station-a","aux_digit":1},
-          "conflict":{"creditor_institution_code":"ci","station_code":"station-b","aux_digit":1}
-        }}
+        {"version":"api-1",
+         "stations":{"station-a":{"enabled":true},"station-b":{"enabled":true}},
+         "creditorInstitutionStations":{
+           "first":{"creditor_institution_code":"ci","station_code":"station-a","aux_digit":1},
+           "conflict":{"creditor_institution_code":"ci","station_code":"station-b","aux_digit":1}
+         }}
         """));
     ConfigCacheService service = new ConfigCacheService(client, true);
 
@@ -259,14 +344,16 @@ class ConfigCacheServiceTest {
   void successfulRefreshPublishesSnapshotWithNewStationMapping() throws Exception {
     when(client.cache(anyList()))
         .thenReturn(configFromJson("""
-            {"version":"api-1","creditorInstitutionStations":{
-              "station":{"creditor_institution_code":"ci","station_code":"station-before","segregation_code":1,"application_code":2,"aux_digit":0}
-            }}
+            {"version":"api-1","stations":{"station-before":{"enabled":true}},
+             "creditorInstitutionStations":{
+               "station":{"creditor_institution_code":"ci","station_code":"station-before","segregation_code":1,"application_code":2,"aux_digit":0}
+             }}
             """))
         .thenReturn(configFromJson("""
-            {"version":"api-2","creditorInstitutionStations":{
-              "station":{"creditor_institution_code":"ci","station_code":"station-after","segregation_code":4,"application_code":3,"aux_digit":0}
-            }}
+            {"version":"api-2","stations":{"station-after":{"enabled":true}},
+             "creditorInstitutionStations":{
+               "station":{"creditor_institution_code":"ci","station_code":"station-after","segregation_code":4,"application_code":3,"aux_digit":0}
+             }}
             """));
     ConfigCacheService service = new ConfigCacheService(client, true);
     service.onStart(null);
