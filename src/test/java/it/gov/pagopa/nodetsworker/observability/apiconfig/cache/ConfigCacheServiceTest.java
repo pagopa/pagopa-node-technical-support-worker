@@ -99,9 +99,9 @@ class ConfigCacheServiceTest {
           "creditorInstitutionStations":{
             "enabled":{"creditor_institution_code":"ci","station_code":"enabled","aux_digit":1},
             "disabled":{"creditor_institution_code":"ci","station_code":"disabled","aux_digit":2},
-            "missing":{"creditor_institution_code":"ci","station_code":"missing","aux_digit":3},
-            "without-enabled":{"creditor_institution_code":"ci","station_code":"without-enabled","aux_digit":4},
-            "string-enabled":{"creditor_institution_code":"ci","station_code":"string-enabled","aux_digit":5}
+            "missing":{"creditor_institution_code":"ci","station_code":"missing","aux_digit":3,"segregation_code":13,"application_code":23},
+            "without-enabled":{"creditor_institution_code":"ci","station_code":"without-enabled","aux_digit":0,"segregation_code":10,"application_code":20},
+            "string-enabled":{"creditor_institution_code":"ci","station_code":"string-enabled","aux_digit":0,"segregation_code":11,"application_code":21}
           }
         }
         """));
