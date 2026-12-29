@@ -142,6 +142,7 @@ microservice-chart: &microservice-chart
     OBSERVABILITY_CHECKPOINT_STORAGE_CONNECTION_STRING: "nodo-observability-storage-account-connection-string"
     APICONFIG_SUBSCRIPTION_KEY: "apiconfig-auth-product-subscription-key"
     APICONFIG_CACHE_SUBSCRIPTION_KEY: "cfg-for-node-subscription-key"
+    APICONFIG_CACHE_EVENTHUB_CONNECTION_STRING: "nodo-dei-pagamenti-cache-sync-rx-connection-string-key"
     RECONCILIATION_FORWARDER_SUBSCRIPTION_KEY: "node-forwarder-subscription-key-string"
     RECONCILIATION_APIM_CACHE_SUBSCRIPTION_KEY: "apim-cache-subscription-key"
   keyvault:
