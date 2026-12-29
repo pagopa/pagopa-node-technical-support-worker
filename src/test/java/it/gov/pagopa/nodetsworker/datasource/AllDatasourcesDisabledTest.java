@@ -100,6 +100,8 @@ class AllDatasourcesDisabledTest {
             config.put("quarkus.hibernate-orm.database.default-schema", "${UNSET_OFFLINE_NDP004_SCHEMA}");
             config.put("%test.quarkus.hibernate-orm.offline-ndp001.database.default-schema",
                     "${UNSET_OFFLINE_NDP001_SCHEMA}");
+            // As in %dev: Liquibase must be skipped, not fail, when its datasource is inactive.
+            config.put("%test.quarkus.liquibase.observability.migrate-at-start", "true");
             return config;
         }
     }

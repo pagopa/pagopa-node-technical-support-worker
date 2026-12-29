@@ -155,7 +155,7 @@
         "additionalProperties": false
       },
       "AggregateChanges": {
-        "description": "Signed additive differences; durationSnapshot is the authoritative replacement, including an empty array.",
+        "description": "Signed additive differences. durationSnapshot is optional: when present it is the authoritative replacement of the duration set (including an empty array); when absent the client keeps the previous quantiles and applies the durations differences.",
         "required": [
           "counts",
           "logicalStates",
@@ -166,7 +166,6 @@
           "matrices",
           "anomalies",
           "durations",
-          "durationSnapshot",
           "primitives"
         ],
         "type": "object",
@@ -3818,6 +3817,18 @@
           "Snapshot Resource"
         ]
       }
+    },
+    "/test/reconciliation": {
+      "get": {
+        "tags": [
+          "Test"
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        }
+      }
     }
   },
   "tags": [
@@ -3828,7 +3839,7 @@
   ],
   "info": {
     "title": "Node technical support - API",
-    "version": "1.3.6-10-nodo-observability",
+    "version": "1.3.8-PAGOPA-3891-housekeeping",
     "termsOfService": "https://www.pagopa.gov.it/"
   },
   "servers": [

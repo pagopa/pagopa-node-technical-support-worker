@@ -36,3 +36,5 @@ replay_pid*
 /docs/superpowers/
 /.worktrees/
 /node-techical-support-worker.iml
+/env.ts.dev
+/env.ts.uat
