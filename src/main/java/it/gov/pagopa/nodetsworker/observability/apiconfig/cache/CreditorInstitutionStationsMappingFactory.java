@@ -11,27 +11,35 @@ final class CreditorInstitutionStationsMappingFactory {
 
   private CreditorInstitutionStationsMappingFactory() {}
 
-  static CreditorInstitutionStationsMapping create(Map<String, JsonNode> source) {
+  static CreditorInstitutionStationsMapping create(
+      Map<String, JsonNode> source, Map<String, JsonNode> stations) {
     Map<String, Map<String, String>> result = new LinkedHashMap<>();
     if (source == null) {
       return new CreditorInstitutionStationsMapping(result);
     }
 
     for (JsonNode record : source.values()) {
-      addRecord(result, record);
+      addRecord(result, record, stations);
     }
     return new CreditorInstitutionStationsMapping(result);
   }
 
-  private static void addRecord(Map<String, Map<String, String>> result, JsonNode record) {
+  private static void addRecord(
+      Map<String, Map<String, String>> result,
+      JsonNode record,
+      Map<String, JsonNode> stations) {
     if (record == null || !record.isObject()) {
       return;
     }
 
-    String creditorInstitutionCode = nonBlankText(record.get("creditor_institution_code"));
     String stationCode = nonBlankText(record.get("station_code"));
+    if (stationCode == null || !isEnabledStation(stations, stationCode)) {
+      return;
+    }
+
+    String creditorInstitutionCode = nonBlankText(record.get("creditor_institution_code"));
     JsonNode auxDigit = record.get("aux_digit");
-    if (creditorInstitutionCode == null || stationCode == null || !validAuxDigit(auxDigit)) {
+    if (creditorInstitutionCode == null || !validAuxDigit(auxDigit)) {
       return;
     }
 
@@ -57,6 +65,18 @@ final class CreditorInstitutionStationsMappingFactory {
         record.get("application_code"),
         applicationPrefix,
         stationCode);
+  }
+
+  private static boolean isEnabledStation(Map<String, JsonNode> stations, String stationCode) {
+    if (stations == null) {
+      return false;
+    }
+    JsonNode station = stations.get(stationCode);
+    if (station == null || !station.isObject()) {
+      return false;
+    }
+    JsonNode enabled = station.get("enabled");
+    return enabled != null && enabled.isBoolean() && enabled.booleanValue();
   }
 
   private static boolean validAuxDigit(JsonNode auxDigit) {

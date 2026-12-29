@@ -147,7 +147,7 @@ class PaymentNoticeStationResolverTest {
   void rejectsStationWithBlankBrokerCode() {
     assertThrows(IllegalStateException.class,
         () -> resolve(snapshotWithStation("station-aux-0", """
-            {"broker_code":"  ","connection":{"protocol":"http"}}
+            {"enabled":true,"broker_code":"  ","connection":{"protocol":"http"}}
             """), "001", CREDITOR_CODE));
   }
 
@@ -243,7 +243,7 @@ class PaymentNoticeStationResolverTest {
       String brokerCode, String ip, int port, String path,
       String targetHost, int targetPort, String targetPath) {
     return json("""
-        {"broker_code":"%s","connection":{"protocol":"http","ip":"%s","port":%d},
+        {"enabled":true,"broker_code":"%s","connection":{"protocol":"http","ip":"%s","port":%d},
          "service":{"path":"%s"},
          "service_pof":{"target_host":"%s","target_port":%d,"target_path":"%s"}}
         """.formatted(brokerCode, ip, port, path, targetHost, targetPort, targetPath));

@@ -26,7 +26,8 @@ public record ConfigSnapshot(
         eventVersion,
         configData,
         CreditorInstitutionStationsMappingFactory.create(
-            configData == null ? null : configData.getCreditorInstitutionStations()));
+            configData == null ? null : configData.getCreditorInstitutionStations(),
+            configData == null ? null : configData.getStations()));
   }
 
   @Override
